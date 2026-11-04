@@ -372,7 +372,12 @@ pub fn execute_with_output(
         false,
         None,
     )?;
-    let result = run_with_output(&root, Path::new(&binding.path), step, output);
+    let before = super::observation::collect(&root);
+    let result = run_with_output(&root, Path::new(&binding.path), step, output).map(|mut value| {
+        value["localBefore"] = serde_json::to_value(before).expect("Snapshot is serializable");
+        value["localAfter"] = serde_json::to_value(super::observation::collect(&root)).expect("Snapshot is serializable");
+        value
+    });
     let outcome = match &result {
         Ok(value) if value["processSucceeded"] == true => "process_succeeded_unverified",
         _ => "failed_or_uncertain",

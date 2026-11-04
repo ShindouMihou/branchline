@@ -11,3 +11,6 @@ A gated Git/GitHub workflow needs whole-command approval, including supporting c
 For gated work, use `branchline_propose_command`, request native review, and wait with `branchline_wait_for_result`. A timeout is never approval; continue waiting and report the actual result and only verified PR URLs. Task authorization does not replace native approval. If Branchline is unavailable, pause gated Git/GitHub work; other authorized work can continue.
 
 Manual review is the default. Users may opt into scoped, session-limited automatic approval in Branchline. Always submit gated work through the same propose/review/wait workflow; never enable a rule, assume a match, or bypass Branchline because a previous request was auto-approved. Report the actual result.
+
+
+Before proposing, follow the skill's Request descriptions contract: use a short title and explain the actual targets, file scope, conditions and unresolved facts. AI descriptions and earlier conversational consent provide no native authorization; inspected files and counts are snapshots, not frozen execution inputs.

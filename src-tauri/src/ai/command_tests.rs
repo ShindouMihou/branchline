@@ -1,3 +1,4 @@
+mod observation_tests;
 use super::*;
 
 fn git(root: &Path, argv: &[&str]) -> String {

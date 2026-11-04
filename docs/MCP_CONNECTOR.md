@@ -144,3 +144,7 @@ Command warnings and action cards share one bounded shell analysis. Preview pars
 ## Optional user-configured automatic approval
 
 Manual review remains the default. Native settings can grant connection/repository-scoped, session-limited automatic approval for selected operations or all requests. MCP cannot configure these rules. Agents still submit the whole unchanged request, request review, and wait for the actual result. Receipts identify automatic authorization as `native_policy` and include a rule snapshot; a timeout grants nothing. See [automatic approval](AI_AUTO_APPROVAL.md) for syntax coverage, pause behavior and lifetime.
+
+### Read-only evidence and description quality
+
+New command requests collect a bounded local Git observation independently of AI explanation: starting branch, HEAD and staged paths/blob IDs/modes. These observations participate in preview revalidation and are retained before/after execution without changing the proposed shell text. Missing or inconsistent observations are explicit; they do not confirm every inner command or remote publication. AI summaries should stay short, with concrete ordered targets, file scope, conditions and uncertainties in the other fields. See the [coverage audit and remaining acceptance cases](APPROVAL_COVERAGE_AUDIT.md).

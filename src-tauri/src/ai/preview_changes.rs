@@ -43,7 +43,8 @@ fn field(key: &str, before: &Value, after: &Value, context: &str, changes: &mut 
         "remote" => "Remote",
         "destination" => "Publishing destination",
         "expectedOid" => "Remote branch revision",
-        "stagedToken" | "patch" => "Staged contents",
+        "stagedToken" | "patch" | "stagedDigest" => "Staged contents / blob IDs",
+        "stagedFiles" => "Observed staged file metadata",
         "filePreviews" => "File preview sources",
         "repositoryIdentity" | "gitDir" | "commonDir" | "rootDevice" | "rootInode" => "Repository identity",
         "executables" => "Command executable identity",
@@ -90,6 +91,9 @@ pub(super) fn explain(before: &Preview, after: &Preview) -> String {
             }
         }
     }
+    if before["observedContext"] != after["observedContext"] {
+        object(&before["observedContext"], &after["observedContext"], "Observed Git state · ", &mut changes);
+    }
     if before["commandWorkflow"] != after["commandWorkflow"] {
         object(&before["commandWorkflow"], &after["commandWorkflow"], "Execution context · ", &mut changes);
     }
@@ -108,7 +112,7 @@ pub(super) fn explain(before: &Preview, after: &Preview) -> String {
     }
     for (key, _) in before.as_object().into_iter().flatten() {
         match key.as_str() {
-            "fingerprint" | "risks" | "commandWorkflow" | "commandDetails" => {},
+            "fingerprint" | "risks" | "commandWorkflow" | "commandDetails" | "observedContext" => {},
             "push" | "pullRequest" if before[key] != after[key] => object(&before[key], &after[key], if key == "push" { "Push · " } else { "Pull request · " }, &mut changes),
             _ => field(key, &before[key], &after[key], "", &mut changes),
         }

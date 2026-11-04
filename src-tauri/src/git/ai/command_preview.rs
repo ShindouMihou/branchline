@@ -13,7 +13,7 @@ pub(super) fn command_preview(root: &Path, steps: &[Step]) -> Result<Preview, St
         detail: "These commands run with your account's permissions. They may change files, history, GitHub settings, or other repositories and may invoke configured hooks, aliases, extensions, and helpers. Branchline checks process outcomes, not their complete effects. Review every argument and input.".into(),
     }];
     let analyses = commands.iter().map(command_details::analyze).collect::<Vec<_>>();
-    let literal_sequence = analyses.iter().all(|analysis| analysis.literal_sequence);
+    let details = command_details::inspect_analyzed(root, &analyses).unwrap_or_default();
     let arguments = analyses.iter().flat_map(command_details::argument_commands).collect::<Vec<_>>();
     let pushes = arguments.iter().filter(|words| words.first().is_some_and(|p| p == "git") && words.get(1).is_some_and(|p| p == "push")).collect::<Vec<_>>();
     if pushes.iter().any(|words| words.iter().skip(2).any(|arg| {
@@ -26,29 +26,18 @@ pub(super) fn command_preview(root: &Path, steps: &[Step]) -> Result<Preview, St
         risks.push(RiskFlag { code: "destructive_command_argument".into(), title: "Potentially destructive command".into(), detail: "The request includes force, deletion, mirror, or hard-reset arguments. Completed effects may be irreversible.".into() });
     }
     let initial_branch = txt(root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).unwrap_or_default();
-    let mut source = literal_sequence.then(|| initial_branch.clone());
     let mut mismatch = None;
-    for words in &arguments {
-        match words.as_slice() {
-            [program, action, args @ ..] if program == "git" && matches!(action.as_str(), "switch" | "checkout") => {
-                let offset = usize::from(args.first().is_some_and(|arg| matches!(arg.as_str(), "-c" | "-C" | "-b" | "-B")));
-                source = if literal_sequence { args.get(offset).filter(|arg| !arg.starts_with('-')).cloned() } else { None };
+    for detail in &details {
+        if detail.kind != "remote.push" { continue; }
+        for target in &detail.push_targets {
+            let original = target.source_ref.trim_start_matches('+');
+            if original.starts_with("refs/tags/") || target.target_ref.starts_with("refs/tags/") || matches!(original.len(), 40 | 64) && original.bytes().all(|byte| byte.is_ascii_hexdigit()) { continue; }
+            let source = original.trim_start_matches("refs/heads/");
+            let source = if source == "HEAD" { target.source_branch.as_deref().unwrap_or("") } else { source };
+            let destination = target.target_ref.trim_start_matches("refs/heads/");
+            if !source.is_empty() && !destination.is_empty() && source != destination {
+                mismatch = Some(format!("The push maps {source} to {destination}. These names differ; this does not rename or switch the source branch."));
             }
-            [program, action, args @ ..] if program == "git" && action == "push" => {
-                for argument in args {
-                    if let Some((from, to)) = argument.split_once(':') {
-                        let from = from.trim_start_matches('+').trim_start_matches("refs/heads/");
-                        let from = if from == "HEAD" { source.as_deref().unwrap_or("") } else { from };
-                        let to = to.trim_start_matches("refs/heads/");
-                        if !from.is_empty() && !to.is_empty() && from != to && !from.starts_with('-') {
-                            mismatch = Some(format!("The push maps {from} to {to}. These names differ; this does not rename or switch the source branch."));
-                        }
-                    }
-                }
-            }
-            [program, action, ..] if program == "git" && action == "commit" => {},
-            [program, action, ..] if program == "git" && action == "add" => {},
-            _ => source = None,
         }
     }
     if let Some(detail) = mismatch {
@@ -59,7 +48,8 @@ pub(super) fn command_preview(root: &Path, steps: &[Step]) -> Result<Preview, St
         staged_token: String::new(), patch: String::new(), files: Vec::new(),
         warnings: vec!["The whole command runs unchanged after approval. Shell operators retain their normal behavior. Branchline records the process outcome without independently verifying every effect. Commands may access resources outside this repository. Arguments and input are stored in the private local activity record; output is withheld because it may contain secrets. Interactive commands need noninteractive arguments or standard input.".into()],
         risks, push: None, pull_request: None, fingerprint: String::new(), command_workflow: Some(manifest),
-        command_details: command_details::inspect_analyzed(root, &analyses).unwrap_or_default(),
+        command_details: details,
+        observed_context: Some(observation::collect(root)),
     };
     preview.fingerprint = format!("{:x}", Sha256::digest(serde_json::to_vec(&preview).map_err(|e| e.to_string())?));
     Ok(preview)
@@ -68,6 +58,18 @@ pub(super) fn command_preview(root: &Path, steps: &[Step]) -> Result<Preview, St
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn commit_sources_and_remote_urls_are_not_branch_name_mismatches() {
+        let directory = tempfile::tempdir().unwrap();
+        assert!(std::process::Command::new("git").args(["init", "-q", "-b", "main"]).current_dir(directory.path()).status().unwrap().success());
+        assert!(std::process::Command::new("git").args(["remote", "add", "origin", "."]).current_dir(directory.path()).status().unwrap().success());
+        for script in ["git push origin 4d9bad281e152ab289ef68ca756a3df5de756660:refs/heads/feat/example", "git push https://github.com/example/project.git main", "git push origin refs/tags/v1:refs/tags/v2"] {
+            let preview = command_preview(directory.path(), &[Step::Command {program:"shell".into(), argv:vec!["-c".into(),script.into()],stdin:None,timeout_seconds:None}]).unwrap();
+            assert!(!preview.risks.iter().any(|risk| risk.code == "branch_mismatch"), "{script}");
+        }
+        let preview = command_preview(directory.path(), &[Step::Command {program:"shell".into(), argv:vec!["-c".into(),"git push origin branch-a:branch-b".into()],stdin:None,timeout_seconds:None}]).unwrap();
+        assert!(preview.risks.iter().any(|risk| risk.code == "branch_mismatch"));
+    }
     #[test]
     fn primary_branch_warning_distinguishes_pr_base_from_push_destination() {
         let dir = tempfile::tempdir().unwrap();

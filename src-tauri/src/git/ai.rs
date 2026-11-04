@@ -3,6 +3,7 @@ mod github;
 mod command_preview;
 use command_preview::command_preview;
 pub mod commands;
+pub mod observation;
 pub mod command_details;
 pub mod review_diff;
 use super::*;
@@ -61,6 +62,8 @@ pub struct Preview {
     pub command_workflow: Option<commands::Manifest>,
     #[serde(default)]
     pub command_details: Vec<command_details::Detail>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_context: Option<observation::Snapshot>,
 }
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -425,6 +428,7 @@ pub fn preview(root: &Path, steps: &[Step]) -> Result<Preview, String> {
         fingerprint: String::new(),
         command_workflow: None,
         command_details: Vec::new(),
+        observed_context: None,
     };
     preview.fingerprint = format!(
         "{:x}",
