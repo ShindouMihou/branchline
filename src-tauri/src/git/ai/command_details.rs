@@ -20,8 +20,10 @@ use std::fs;
 pub use types::{Detail, FileSelection, FileSource};
 
 pub(crate) fn read_git(root: &Path, args: &[&str]) -> Option<String> {
-    let (code, out, _) = super::super::git(root, args, None).ok()?;
-    (code == 0).then(|| String::from_utf8(out).ok()).flatten()
+    let safe_args = if args.first() == Some(&"diff") {
+        [vec!["diff", "--no-ext-diff", "--no-textconv"], args[1..].to_vec()].concat()
+    } else { args.to_vec() };
+    String::from_utf8(super::observation::read(root, &safe_args).ok()?).ok()
 }
 
 fn flag(
@@ -248,7 +250,7 @@ fn create_branch(args: &[String], command_index: usize, state: &State) -> Detail
 }
 
 pub(super) struct Analysis {
-    fragments: Result<Vec<Result<Vec<String>, String>>, String>,
+    fragments: Result<Vec<shell::Fragment>, String>,
     pub literal_sequence: bool,
     stdin: Option<String>,
     stdin_direct: bool,
@@ -257,12 +259,16 @@ pub(super) struct Analysis {
 pub(super) fn analyze(step: &CommandStep) -> Analysis {
     let fragments = if step.program == "shell" {
         step.argv.get(1).ok_or_else(|| "Shell text is missing.".to_string())
-            .and_then(|script| shell::preview(script))
+            .and_then(|script| shell::analyzed(script))
     } else {
-        Ok(vec![Ok(std::iter::once(step.program.clone()).chain(step.argv.clone()).collect())])
+        Ok(vec![shell::Fragment::Command(std::iter::once(step.program.clone()).chain(step.argv.clone()).collect())])
     };
     let literals = literal_commands(step);
-    let stdin_direct = step.program == "gh" || step.program == "shell" && literals.as_ref().is_some_and(|commands| commands.len() == 1 && commands[0].first().is_some_and(|program| program == "gh"));
+    let stdin_direct = step.program == "gh" || step.program == "shell" && fragments.as_ref().is_ok_and(|parts| {
+        let mut commands = parts.iter().filter_map(|part| match part { shell::Fragment::Command(words)=>Some(words), _=>None });
+        let one_gh = commands.next().is_some_and(|words| words.first().is_some_and(|program| program=="gh")) && commands.next().is_none();
+        one_gh && parts.iter().all(|part| !matches!(part,shell::Fragment::Uncertain(_) | shell::Fragment::Guard { stdin_preserved:false }))
+    });
     Analysis { fragments, literal_sequence: literals.is_some(), stdin: step.stdin.clone(), stdin_direct }
 }
 
@@ -315,8 +321,9 @@ pub(super) fn inspect_analyzed(root: &Path, analyses: &[Analysis]) -> Result<Vec
         };
         for words in commands {
             let words = match words {
-                Ok(words) => words,
-                Err(error) => {
+                shell::Fragment::Guard { .. } => { state.previous = true; continue; }
+                shell::Fragment::Command(words) => words,
+                shell::Fragment::Uncertain(error) => {
                     details.push(Detail::unavailable(command_index, &error));
                     state.branch = None;
                     state.staged.clear();
@@ -331,6 +338,20 @@ pub(super) fn inspect_analyzed(root: &Path, analyses: &[Analysis]) -> Result<Vec
             };
             let words = literal::identity_command(&words).unwrap_or(words);
             let runtime_arguments = words.iter().any(|word| word.contains(shell::RUNTIME_ARGUMENT));
+            if let [program, path] = words.as_slice() {
+                if program=="cd" && !literal_only && !context_uncertain && (Path::new(path).is_absolute() || path=="." || path.starts_with("./")) {
+                    let candidate = root.join(path);
+                    if let (Ok(target),Ok(starting))=(std::fs::canonicalize(&candidate),std::fs::canonicalize(root)) {
+                        if target==starting {
+                            let mut detail=Detail::new(command_index,"context.directory","Working directory");
+                            detail.working_directory=Some(target.to_string_lossy().into_owned());
+                            detail.evidence_kind="current_snapshot".into();
+                            detail.evidence="The literal directory resolves to the starting repository at preview time. The requested change is not executed during review.".into();
+                            details.push(detail); state.previous=true; continue;
+                        }
+                    }
+                }
+            }
             if let [program, path] = words.as_slice() {
                 if program == "cd" && Path::new(path).is_absolute() {
                     context_uncertain = true;
@@ -443,7 +464,7 @@ mod tests;
 
 pub(super) fn argument_commands(analysis: &Analysis) -> Vec<Vec<String>> {
     analysis.fragments.as_ref().ok().into_iter().flatten()
-        .filter_map(|entry| entry.as_ref().ok()).cloned()
+        .filter_map(|entry| match entry {shell::Fragment::Command(words)=>Some(words.clone()), _=>None})
         .map(literal::normalize_arguments).collect()
 }
 
@@ -468,3 +489,6 @@ mod context_tests;
 
 #[cfg(test)]
 mod pull_request_tests;
+
+#[cfg(test)]
+mod evidence_tests;

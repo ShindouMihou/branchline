@@ -21,7 +21,7 @@ it('groups structured command details by requested step and keeps unknowns expli
   expect(document.querySelector('welcome')).toBeNull();
   expect(document.body.textContent).toContain('feat/welcome');
   expect(document.body.textContent).toContain('main');
-  expect(document.body.textContent).toContain('Not determined before execution');
+  expect(document.body.textContent).toContain('Source ref needs inspection');
   expect(document.body.textContent).not.toContain('other.txt');
   expect(document.body.textContent).toContain('Files may change before execution');
   const labels=Array.from(document.querySelectorAll('.ai-command-evidence-label'),label=>label.textContent);
@@ -99,9 +99,20 @@ it('shows stash, rebase, and reset inputs as distinct cards with runtime referen
  expect(document.querySelector('work')).toBeNull();
  expect(document.body.textContent).toContain('Replay commits after');
  expect(document.body.textContent).toContain('d1018d52');
- expect(document.body.textContent).toContain('Not determined before execution');
+ expect(document.body.textContent).toContain('Needs further inspection');
  expect(document.body.textContent).toContain('Keep the stash');
  expect(document.body.textContent).toContain('Kept');
  expect(document.querySelector('[data-lucide="archive"]')).not.toBeNull();
  expect(document.querySelector('[data-lucide="archive-restore"]')).not.toBeNull();
+});
+
+it('explains missing file evidence and shows the observed source branch when available',()=>{
+ document.body.innerHTML=commandDetails([{commandIndex:0,kind:'commit.create',title:'Commit changes',sourceBranch:'feature',message:'Save',evidence:'An earlier script may replace the index.',warnings:[]}],0);
+ expect(document.body.textContent).toContain('Branchfeature');
+ expect(document.body.textContent).toContain('File selection needs inspection');
+ expect(document.body.textContent).toContain('An earlier script may replace the index.');
+ expect(document.body.textContent).not.toContain('Not determined');
+});
+it('keeps the branch visible for an independently checked same-repository directory change',()=>{
+ expect(commandContext([{commandIndex:0,kind:'context.directory',title:'Working directory',workingDirectory:'/repo',evidenceKind:'current_snapshot',evidence:'Observed',warnings:[]}],'/repo','main')).toEqual({directory:'/repo',branch:'main',requested:false});
 });

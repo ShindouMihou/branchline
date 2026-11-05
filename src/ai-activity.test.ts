@@ -17,7 +17,7 @@ it('limits Needs you to approvals and protects all live request states from hist
 it('moves blocked requests to Activity, confirms clearing, handles errors, and preserves pending approvals',async()=>{
  type Plan=Parameters<typeof activityForAi>[0];
  const base:Plan={id:'waiting',digest:'digest',clientName:'AI',reportedAi:null,repository:'/repo',status:'pending_review',createdAt:1,issue:null,explanation:{summary:'Check status',reason:'Read local changes',impact:'Inspect only',uncertainties:[]},requestedSteps:[{kind:'command.execute',program:'shell',argv:['-c','git status']}],preview:{branch:'main',files:[],patch:'',warnings:[],risks:[],push:null},approval:null,execution:[],events:[]};
- let plans:Plan[]=[base,{...base,id:'blocked',status:'blocked',preview:null,issue:'No executable plan'},{...base,id:'done',status:'succeeded'},{...base,id:'running',status:'running'}];
+ let plans:Plan[]=[base,{...base,id:'blocked',status:'blocked',preview:null,issue:'No executable plan'},{...base,id:'done',status:'succeeded',archived:true},{...base,id:'running',status:'running'}];
  let fail=true;
  invoke.mockImplementation(async(_command:string,{request}:{request:{op:string;plan_id?:string;confirmed?:boolean}})=>{
   if(request.op==='clear_activity'){
@@ -37,6 +37,7 @@ it('moves blocked requests to Activity, confirms clearing, handles errors, and p
  document.getElementById('ai-filter-activity')!.click();
  await vi.waitFor(()=>expect(document.querySelector('[data-ai-plan="blocked"]')).not.toBeNull());
  expect(document.querySelector('[data-ai-plan="waiting"]')).toBeNull();
+ expect(document.querySelector('[data-ai-plan="done"]')?.textContent).toContain('Archived');
  expect(document.getElementById('ai-approve')).toBeNull();
  document.getElementById('ai-clear-activity')!.click();
  expect(document.activeElement?.id).toBe('ai-clear-cancel');

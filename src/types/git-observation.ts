@@ -3,6 +3,8 @@ export interface GitObservation {
  branch:string|null;
  head:string|null;
  stagedFiles:{path:string;status:string;beforeBlob:string;indexBlob:string;beforeMode:string;indexMode:string}[];
+ conflicts?:string[];
+ operation?:string|null;
  stagedDigest:string|null;
  warnings:string[];
 }

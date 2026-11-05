@@ -1,3 +1,5 @@
+mod section_tests;
+mod archive_tests;
 mod observation_tests;
 use super::*;
 

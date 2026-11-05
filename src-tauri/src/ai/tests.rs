@@ -517,7 +517,7 @@ fn old_repository_connections_migrate_to_global_scopes_and_prompt_only_once() {
     let original = b.lock().unwrap().journal.clients[0].clone();
     let mut legacy:Journal=serde_json::from_value(json!({"schemaVersion":1,"enabled":true,"clients":[{"id":original.id,"name":original.name,"root":repo,"identity":original.repositories[0].identity,"tokenHash":original.token_hash,"content":true,"active":true,"createdAt":1}],"plans":[]})).unwrap();
     migrate(&mut legacy).unwrap();
-    assert_eq!(legacy.schema_version, 3);
+    assert_eq!(legacy.schema_version, JOURNAL_SCHEMA);
     assert_eq!(legacy.clients[0].id, c.client_id);
     assert_eq!(legacy.clients[0].repositories.len(), 1);
     assert!(legacy.clients[0].root.is_empty());

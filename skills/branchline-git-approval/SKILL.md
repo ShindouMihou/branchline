@@ -47,18 +47,31 @@ Before proposing, compare the explanation with the exact command, supplied input
 - **impact:** Describe the consequential actions in execution order, using short sentences or compact Markdown. Name the working repository/worktree and distinct GitHub target when they differ. For commits, state the branch and file selection: explicit paths, all tracked changes, all changes including untracked files, or the current index. Treat inspected counts as a snapshot, not a promise of final membership. For pushes, distinguish the source branch, tag, HEAD or commit ID from the destination remote/ref; mention force, lease, deletion or branch-name differences. For PRs, name the repository, head and base and whether the command creates, edits, merges or closes it. Include the merge method, branch deletion, history rewrite, stash removal, release visibility or security setting when relevant. Keep long commit messages and PR descriptions in the exact command/input; summarize their purpose here.
 - **uncertainties:** List specific missing facts that affect the decision: an implicit remote or branch, dynamic input, an unreadable body file, unverified remote state, an earlier command that may alter file selection, or partial effects after failure. Put known consequences in impact. Use an empty list when no decision-relevant uncertainty was identified; it never claims independent verification of all effects.
 
+### Command walkthrough
+
+Account for every meaningful section of the exact command in source order, including guards/setup, Git mutations, publication and recovery. Group adjacent checks with one purpose; keep distinct consequential effects separate. Give each section a short title, its exact contiguous command fragment, and a plain-language explanation of what it does, why it is needed, its repository/index/branch/resource targets, and what must happen before it runs. Explain destructive flags, external scripts, unresolved targets and partial-failure behavior beside the section they affect. A script or dynamic expression whose internals were not inspected stays explicitly unresolved.
+
+When the advertised tool schema supports `explanation.sections`, supply these objects there: `title`, `command`, `explanation`. Copy fragments exactly without rewriting the submitted command, in source order without overlap, within the advertised limits. Labels follow source order; conditional, pipeline or background execution can differ. Text association does not verify that a fragment is executable or that the AI's interpretation is correct. Whole-command approval remains indivisible. With older schemas, put a concise numbered walkthrough in `impact` instead of sending unsupported fields.
+
+Before submitting, check that every meaningful section has an explanation, every fragment matches the unchanged command, and each explanation distinguishes observed evidence, intent and unknowns. The walkthrough is review context; it supplies neither missing proof nor permission.
+
 Explain meaningful control flow. With `&&`, later actions run only after earlier success; semicolons, `||`, pipelines, background jobs and scripts may continue, recover, or report only part of the workflow's outcome. Say when a check gates publication, a rebase can stop for conflicts, or earlier mutations can remain after failure. Do not claim an inner operation completed solely because the overall shell process exited successfully.
 
 Use read-only inspection to resolve practical ambiguities before composing a request. If the destination or scope remains unknown, name that limitation instead of inventing a target. Describing a value does not freeze it: previewed files, body/message files, refs, configuration and helpers may change before execution. Never claim that a displayed file list or screenshot is an immutable approval snapshot unless the tool explicitly provides that guarantee. Keep secrets, raw credentials and sensitive input out of explanations.
 
-Example for an explicitly targeted commit/push/PR chain:
+Example explanation for `git commit -m 'Save Moodle changes' && git push origin HEAD:feat/moodle && gh pr create --draft --repo example/client --head feat/moodle --base main --title 'Review Moodle changes' --body-file /tmp/moodle-pr.md`:
 
 ```json
 {
   "summary": "Commit Moodle changes and open a pull request",
   "reason": "Publish the Moodle integration for review.",
   "impact": "Commit the current staged changes on feat/moodle, push that branch to origin/feat/moodle, then create a draft PR in example/client from feat/moodle into main. The && chain stops before later actions if an earlier action fails.",
-  "uncertainties": ["The staged selection was inspected before submission; later edits or hooks may change the eventual commit."]
+  "uncertainties": ["The staged selection was inspected before submission; later edits or hooks may change the eventual commit."],
+  "sections": [
+    {"title": "Save the staged work", "command": "git commit -m 'Save Moodle changes'", "explanation": "Create a local commit from the current index on feat/moodle. The inspected file list is a snapshot; hooks or later edits may change the result."},
+    {"title": "Publish the branch", "command": "git push origin HEAD:feat/moodle", "explanation": "If the commit succeeds, push HEAD to origin/feat/moodle. This publishes changes to that remote branch."},
+    {"title": "Open a draft for review", "command": "gh pr create --draft --repo example/client --head feat/moodle --base main --title 'Review Moodle changes' --body-file /tmp/moodle-pr.md", "explanation": "If the push succeeds, open a draft PR from feat/moodle into main in example/client, reading the description from /tmp/moodle-pr.md. If this fails, the earlier commit and push may remain."}
+  ]
 }
 ```
 

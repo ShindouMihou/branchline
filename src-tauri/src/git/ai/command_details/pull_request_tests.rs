@@ -36,7 +36,7 @@ fn create_and_edit_support_stdin_options_direct_and_through_a_single_literal_she
 
 #[test]
 fn shell_consumers_redirects_and_pipes_never_claim_the_supplied_input_is_the_pr_body() {
-    for script in ["cat && gh pr edit 1 --body-file -","printf generated | gh pr edit 1 --body-file -","gh pr edit 1 --body-file - < alternate.txt","gh pr edit 1 --body-file - && gh pr edit 2 --body-file -","test ready = ready && gh pr edit 1 --body-file -"] {
+    for script in ["cat && gh pr edit 1 --body-file -","printf generated | gh pr edit 1 --body-file -","gh pr edit 1 --body-file - < alternate.txt","gh pr edit 1 --body-file - && gh pr edit 2 --body-file -"] {
         let preview=details(script,Some("Supplied input"));
         let pr=preview.iter().find(|detail|detail.kind=="pr.edit").unwrap();
         assert!(pr.body.is_none(),"{script}");

@@ -110,7 +110,7 @@ Receipts retain connection name/provider, self-reported model distinction, exact
 
 Request text, arguments, and stdin can contain secrets even when stdout is withheld. They are stored locally for exact review/audit and may be present in exports. Avoid embedding secrets; use ordinary credential helpers and environment-based authentication already configured by the user. The journal is private local JSON, not encrypted or tamper-proof storage. Clipboard/export is a user action and does not itself transmit to a model provider.
 
-The broker uses per-registration credentials, same-user peer checks, a 0700 directory and 0600 files/socket. These controls do not sandbox the approved command or isolate a privileged same-user process. The execution gate serializes Branchline requests, not external Git processes. Current journal limits remain 100 requests per registration and 50 registrations.
+The broker uses per-registration credentials, same-user peer checks, a 0700 directory and 0600 files/socket. These controls do not sandbox the approved command or isolate a privileged same-user process. The execution gate serializes Branchline requests, not external Git processes. Only unfinished requests count toward the 100-request limit per registration; completed history never uses that capacity. The 50-registration limit is unchanged. Older settled requests archive automatically into private, integrity-checked records after the 100 most recent settled requests. All history remains available in Activity, export, idempotent proposal lookup and MCP result lookup. The active journal references archives atomically; failed writes do not delete the prior history. Journal schema 4 is required to read these archives; older app versions refuse it rather than silently dropping history. Archives reduce repeated full-journal writes, but retained history still uses disk and is loaded into memory at startup.
 
 ### ChatGPT desktop setup
 
@@ -129,7 +129,7 @@ Execution waits for the approved shell process. A successful exit does not prove
 
 ### Clearing local request activity
 
-The Activity tab includes a native-only Clear activity action with confirmation. It deletes finished and blocked request records across connections, including their local approval/command receipts. Prepared, pending-review, approved and running requests remain. Git changes, connection credentials and previously exported files are unchanged. Cleared request IDs can no longer be inspected or waited on; reusing an old idempotency key creates a new request requiring a new native approval. No MCP tool can clear this activity.
+The Activity tab includes a native-only Clear activity action with confirmation. It deletes finished and blocked request records across connections, including archived records and their local approval/command receipts. Archive cleanup is best-effort after the journal commits; an interrupted or failed cleanup can leave unreferenced files until the next successful save. Prepared, pending-review, approved and running requests remain. Git changes, connection credentials and previously exported files are unchanged. Cleared request IDs can no longer be inspected or waited on; reusing an old idempotency key creates a new request requiring a new native approval. No MCP tool can clear this activity.
 
 Needs you lists only requests pending an approval decision. Blocked, stopped, finished, prepared and running requests appear in Activity; historical blocked plans need a new AI request rather than a manual approval.
 
@@ -148,3 +148,11 @@ Manual review remains the default. Native settings can grant connection/reposito
 ### Read-only evidence and description quality
 
 New command requests collect a bounded local Git observation independently of AI explanation: starting branch, HEAD and staged paths/blob IDs/modes. These observations participate in preview revalidation and are retained before/after execution without changing the proposed shell text. Missing or inconsistent observations are explicit; they do not confirm every inner command or remote publication. AI summaries should stay short, with concrete ordered targets, file scope, conditions and uncertainties in the other fields. See the [coverage audit and remaining acceptance cases](APPROVAL_COVERAGE_AUDIT.md).
+
+## AI command walkthroughs
+
+`explanation.sections` is an optional array of up to 32 objects, each with `title` (1–80 characters), `command` (an exact nonempty fragment, up to the command byte limit) and `explanation` (1–1000 characters). Fragments must occur in source order without overlap. An unmatched or reordered fragment returns an error before a proposal is stored; keep the command unchanged and correct the explanatory metadata. Older requests without sections remain valid.
+
+The AI note displays an ordered walkthrough with each fragment under a Command text disclosure. These notes are AI-provided interpretations. Matching text does not prove that it is executable code: a fragment can occur inside quoted data or a conditional block. Branchline's independent observations, literal action previews and actual process result remain distinct. The walkthrough never selects an approval scope, changes the command, authorizes an inner action or claims a verified outcome.
+
+The bundled skill asks the AI to explain each meaningful guard/setup, mutation, publication and recovery section, its purpose, targets, dependencies and failure behavior. Related checks may be grouped. Agents check the advertised tool schema; older MCP transports receive a concise numbered walkthrough in `impact`. Managed skill revision 8 and reminder revision 6 update owned installations through the existing ownership/backup protections; customized files remain protected. Existing chats/transports need to reload guidance after updating the app.

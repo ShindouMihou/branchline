@@ -45,6 +45,8 @@ fn field(key: &str, before: &Value, after: &Value, context: &str, changes: &mut 
         "expectedOid" => "Remote branch revision",
         "stagedToken" | "patch" | "stagedDigest" => "Staged contents / blob IDs",
         "stagedFiles" => "Observed staged file metadata",
+        "operation" => "Git operation in progress",
+        "conflicts" => "Unresolved conflict paths",
         "filePreviews" => "File preview sources",
         "repositoryIdentity" | "gitDir" | "commonDir" | "rootDevice" | "rootInode" => "Repository identity",
         "executables" => "Command executable identity",

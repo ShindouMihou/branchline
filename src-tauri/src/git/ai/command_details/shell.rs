@@ -111,10 +111,17 @@ mod tests {
 pub(super) const RUNTIME_ARGUMENT: &str = "\0branchline_runtime\0";
 mod ast;
 mod wrappers;
+mod guards;
+pub(super) use ast::Fragment;
+pub(super) fn analyzed(script: &str) -> Result<Vec<Fragment>, String> { ast::preview(script) }
 #[cfg(test)]
 mod ast_tests;
 pub(super) fn preview(script: &str) -> Result<Vec<Result<Vec<String>, String>>, String> {
-    ast::preview(script)
+    ast::preview(script).map(|fragments| fragments.into_iter().map(|fragment| match fragment {
+        Fragment::Command(words) => Ok(words),
+        Fragment::Guard { .. } => Err("A read-only condition is checked at execution; it is not evaluated by this preview.".into()),
+        Fragment::Uncertain(error) => Err(error),
+    }).collect())
 }
 
 #[cfg(test)]

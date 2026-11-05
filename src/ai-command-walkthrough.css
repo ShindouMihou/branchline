@@ -1,0 +1,9 @@
+.ai-command-walkthrough{margin-top:18px}
+.ai-command-walkthrough h3{font-size:1em;font-weight:600;margin:0 0 8px}
+.ai-command-walkthrough ol{padding-left:22px;margin:14px 0 0}
+.ai-command-walkthrough li{padding:0 0 16px 6px}
+.ai-command-walkthrough li::marker{color:var(--muted);font-size:.9em}
+.ai-command-walkthrough li>strong{font-weight:600}
+.ai-command-walkthrough li>p{margin:5px 0;line-height:1.6}
+.ai-command-walkthrough summary{cursor:pointer;color:var(--muted);font-size:.9em;padding:5px 0}
+.ai-command-walkthrough pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.9em;line-height:1.6;margin:6px 0 0}

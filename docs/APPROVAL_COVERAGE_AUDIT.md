@@ -121,3 +121,5 @@ Native fixture tests cover read-only index preservation, binary-safe NUL-separat
 The 131-record inventory is exhaustive for retained metadata. It is not a semantic proof of every historical shell statement; some records predate current previews and console output is deliberately not persisted. Re-run historical command shapes only as sanitized synthetic fixtures, never by executing the original recorded commands or using real credentials/remotes.
 
 Git behavior references: [Git options and environment](https://git-scm.com/docs/git), [raw diff format and NUL-separated paths](https://git-scm.com/docs/git-diff).
+
+Follow-up: [5 November request review and archival changes](APPROVAL_REVIEW_2026-11-05.md).

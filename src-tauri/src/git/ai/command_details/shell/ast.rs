@@ -1,7 +1,8 @@
 use super::wrappers;
 use tree_sitter::{Node, ParseOptions, ParseState, Parser};
 
-type Fragment = Result<Vec<String>, String>;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Fragment { Command(Vec<String>), Guard { stdin_preserved: bool }, Uncertain(String) }
 #[derive(Default)]
 struct Budget {
     parse_checks: usize,
@@ -65,17 +66,17 @@ fn command(
     }
     let (words, wrapped) = wrappers::unwrap(words);
     if scoped || wrapped || dynamic {
-        fragments.push(Err(UNCERTAIN.into()));
+        fragments.push(Fragment::Uncertain(UNCERTAIN.into()));
     }
     if words.len() == 3
         && matches!(words[0].as_str(), "sh" | "bash" | "/bin/sh" | "/bin/bash")
         && words[1] == "-c"
     {
-        fragments.push(Err(UNCERTAIN.into()));
+        fragments.push(Fragment::Uncertain(UNCERTAIN.into()));
         fragments.extend(parse(&words[2], depth + 1, budget)?);
-        fragments.push(Err(UNCERTAIN.into()));
+        fragments.push(Fragment::Uncertain(UNCERTAIN.into()));
     } else {
-        fragments.push(Ok(words));
+        fragments.push(Fragment::Command(words));
     }
     Ok(())
 }
@@ -97,8 +98,9 @@ fn visit(
     match node.kind() {
         "comment" => {}
         "command" => {
+            if super::guards::check(node, script) { fragments.push(Fragment::Guard { stdin_preserved: super::guards::preserves_stdin(node,script) }); return Ok(()); }
             if let Err(error) = command(node, script, fragments, depth, budget) {
-                fragments.push(Err(error));
+                fragments.push(Fragment::Uncertain(error));
             }
         }
         "program" | "list" => {
@@ -109,16 +111,16 @@ fn visit(
             let mut cursor = node.walk();
             for child in node.named_children(&mut cursor) {
                 if uncertain {
-                    fragments.push(Err(UNCERTAIN.into()));
+                    fragments.push(Fragment::Uncertain(UNCERTAIN.into()));
                 }
                 visit(child, script, fragments, depth + 1, budget)?;
             }
             if uncertain {
-                fragments.push(Err(UNCERTAIN.into()));
+                fragments.push(Fragment::Uncertain(UNCERTAIN.into()));
             }
         }
         "redirected_statement" => {
-            fragments.push(Err(UNCERTAIN.into()));
+            fragments.push(Fragment::Uncertain(UNCERTAIN.into()));
             if let Some(body) = node.child_by_field_name("body") {
                 visit(body, script, fragments, depth + 1, budget)?;
             }
@@ -138,12 +140,12 @@ fn visit(
         | "negated_command" => {
             let mut cursor = node.walk();
             for child in node.named_children(&mut cursor) {
-                fragments.push(Err(UNCERTAIN.into()));
+                fragments.push(Fragment::Uncertain(UNCERTAIN.into()));
                 visit(child, script, fragments, depth + 1, budget)?;
             }
-            fragments.push(Err(UNCERTAIN.into()));
+            fragments.push(Fragment::Uncertain(UNCERTAIN.into()));
         }
-        _ => fragments.push(Err(format!(
+        _ => fragments.push(Fragment::Uncertain(format!(
             "{} requires runtime interpretation. Review the exact command.",
             node.kind().replace('_', " ")
         ))),

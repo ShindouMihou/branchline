@@ -23,11 +23,15 @@ pub struct Snapshot {
     pub branch: Option<String>,
     pub head: Option<String>,
     pub staged_files: Vec<StagedFile>,
+    #[serde(default)]
+    pub conflicts: Vec<String>,
+    #[serde(default)]
+    pub operation: Option<String>,
     pub staged_digest: Option<String>,
     pub warnings: Vec<String>,
 }
 
-fn read(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+pub(super) fn read(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let mut command = Command::new("git");
     command.current_dir(root).process_group(0)
         .args(["--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=false"])
@@ -70,6 +74,19 @@ fn staged(bytes: &[u8]) -> Option<Vec<StagedFile>> {
     }).collect()
 }
 
+fn operation(root: &Path) -> Result<String, String> {
+    let directory = text(read(root, &["rev-parse", "--absolute-git-dir"])?).ok_or("Git directory could not be decoded.")?;
+    for (marker, label) in [("rebase-merge", "rebase"), ("rebase-apply", "rebase / patch application"),
+        ("MERGE_HEAD", "merge"), ("CHERRY_PICK_HEAD", "cherry-pick"), ("REVERT_HEAD", "revert")] {
+        match std::fs::symlink_metadata(Path::new(&directory).join(marker)) {
+            Ok(_) => return Ok(label.into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+            Err(_) => return Err("Git operation state could not be read.".into()),
+        }
+    }
+    Ok("none".into())
+}
+
 fn collect_once(root: &Path) -> Snapshot {
     let mut snapshot = Snapshot { repository: root.to_string_lossy().into_owned(), ..Snapshot::default() };
     snapshot.branch = read(root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok().and_then(text);
@@ -81,6 +98,8 @@ fn collect_once(root: &Path) -> Snapshot {
         },
         Err(error) => snapshot.warnings.push(error),
     }
+    snapshot.conflicts = snapshot.staged_files.iter().filter(|file| file.status.starts_with('U')).map(|file| file.path.clone()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    match operation(root) { Ok(value) => snapshot.operation = Some(value), Err(error) => snapshot.warnings.push(error) }
     if snapshot.head.is_none() { snapshot.warnings.push("HEAD could not be resolved; this may be an unborn branch or an unavailable object.".into()); }
     snapshot
 }
@@ -145,4 +164,22 @@ mod tests {
         let directory = tempfile::tempdir().unwrap(); let snapshot = collect(directory.path());
         assert!(snapshot.staged_digest.is_none()); assert!(!snapshot.warnings.is_empty());
     }
+    #[test]
+    fn rebase_conflicts_are_distinct_from_staged_resolutions() {
+        let directory = tempfile::tempdir().unwrap(); let root = directory.path();
+        git(root, &["init", "-q", "-b", "main"]);
+        git(root, &["config", "user.name", "Fixture"]); git(root, &["config", "user.email", "fixture@example.invalid"]);
+        fs::write(root.join("file.txt"), "base\n").unwrap(); git(root, &["add", "file.txt"]); git(root, &["commit", "-qm", "base"]);
+        git(root, &["checkout", "-qb", "other"]);
+        fs::write(root.join("file.txt"), "other\n").unwrap(); git(root, &["add", "file.txt"]); git(root, &["commit", "-qm", "other"]);
+        git(root, &["checkout", "-q", "main"]);
+        fs::write(root.join("file.txt"), "main\n").unwrap(); git(root, &["add", "file.txt"]); git(root, &["commit", "-qm", "main"]);
+        assert!(!Command::new("git").current_dir(root).args(["rebase", "other"]).output().unwrap().status.success());
+        let index = fs::read(root.join(".git/index")).unwrap(); let snapshot = collect(root);
+        assert_eq!(snapshot.operation.as_deref(), Some("rebase")); assert!(snapshot.branch.is_none());
+        assert_eq!(snapshot.conflicts, vec!["file.txt"]);
+        assert!(snapshot.staged_files.iter().any(|file| file.status == "U"));
+        assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+    }
+
 }

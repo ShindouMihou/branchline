@@ -4,6 +4,9 @@ mod wait;
 mod review_signals;
 mod preview_changes;
 mod output;
+mod archive;
+mod explanation;
+pub use explanation::Explanation;
 mod auto_approval;
 use crate::git::{
     self,
@@ -25,7 +28,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 const SCHEMA: u32 = 1;
-const JOURNAL_SCHEMA: u32 = 3;
+const JOURNAL_SCHEMA: u32 = 4;
 fn other() -> String {
     "other".into()
 }
@@ -129,19 +132,13 @@ fn migrate(journal: &mut Journal) -> Result<(), String> {
         }
         journal.schema_version = 3;
     }
+    if journal.schema_version == 3 {
+        journal.schema_version = 4;
+    }
     if journal.schema_version != JOURNAL_SCHEMA {
         return Err("This connector journal needs a newer Branchline version.".into());
     }
     Ok(())
-}
-#[derive(Serialize, Deserialize, Clone)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Explanation {
-    pub summary: String,
-    pub reason: String,
-    pub impact: String,
-    #[serde(default)]
-    pub uncertainties: Vec<String>,
 }
 fn default_program() -> String {
     "git".into()
@@ -235,6 +232,8 @@ struct Journal {
     notifications: bool,
     clients: Vec<Client>,
     plans: Vec<Plan>,
+    #[serde(default)]
+    archived: Vec<archive::Reference>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -424,6 +423,7 @@ impl Broker {
             }
         };
         migrate(&mut journal)?;
+        archive::restore(&dir, &mut journal)?;
         recover(&mut journal);
         let socket = dir.join("b.sock");
         if socket.exists() {
@@ -464,11 +464,11 @@ impl Broker {
         Ok(broker)
     }
     fn save(&self) -> Result<(), String> {
-        persist(&self.dir.join("journal-v1.json"), &self.journal)?;
         persist(
             &self.dir.join("launch-policy.json"),
             &json!({"enabled":self.journal.enabled,"autoOpen":self.journal.auto_open,"notifications":self.journal.notifications,"activeClientIds":self.journal.clients.iter().filter(|c|c.active).map(|c|&c.id).collect::<Vec<_>>()}),
-        )
+        )?;
+        archive::save(&self.dir, &self.journal)
     }
     pub fn review_repository(&self, id: &str) -> Option<String> {
         self.journal
@@ -519,7 +519,19 @@ impl Broker {
     fn native_status(&self, selected: Option<&str>) -> Value {
         let clients=self.journal.clients.iter().map(|c|json!({"id":c.id,"name":c.name,"repositories":c.repositories,"readSource":c.read_source,"provider":c.provider,"active":c.active,"createdAt":c.created_at})).collect::<Vec<_>>();
         let command_outputs = self.output.lock().ok().and_then(|store| selected.map(|id| serde_json::to_value(store.snapshots(id)).unwrap_or(json!([])))).unwrap_or(json!([]));
-        json!({"autoApproval":self.auto_approval.status(),"commandOutputs":command_outputs,"schemaVersion":SCHEMA,"enabled":self.journal.enabled,"autoOpen":self.journal.auto_open,"notifications":self.journal.notifications,"focusPlanId":self.focus_plan,"clients":clients,"plans":self.journal.plans.iter().rev().map(|p|{let mut v=Self::redacted(p,false); if selected!=Some(p.id.as_str()){v["preview"]=Value::Null; v["execution"]=json!([]);v["events"]=json!([]);} v}).collect::<Vec<_>>(),"selectedPlan":selected.and_then(|id|self.journal.plans.iter().find(|p|p.id==id)),"pending":self.journal.plans.iter().filter(|p|p.status=="pending_review").count()})
+        let archived = archive::archived_ids(&self.journal.plans);
+        let plans = self.journal.plans.iter().rev().map(|p| {
+            let mut value = if selected == Some(p.id.as_str()) { Self::redacted(p, false) } else {
+                json!({"id":p.id,"clientName":p.client_name,"clientProvider":p.client_provider,
+                    "repository":p.repository,"status":p.status,"createdAt":p.created_at,
+                    "explanation":{"summary":p.explanation.summary},
+                    "requestedSteps":p.requested_steps.iter().map(|s| json!({"kind":s["kind"],"message":s["message"]})).collect::<Vec<_>>(),
+                    "preview":null,"execution":[],"events":[],"approval":p.approval})
+            };
+            value["archived"] = json!(archived.contains(p.id.as_str()));
+            value
+        }).collect::<Vec<_>>();
+        json!({"autoApproval":self.auto_approval.status(),"commandOutputs":command_outputs,"schemaVersion":SCHEMA,"enabled":self.journal.enabled,"autoOpen":self.journal.auto_open,"notifications":self.journal.notifications,"focusPlanId":self.focus_plan,"clients":clients,"plans":plans,"selectedPlan":selected.and_then(|id|self.journal.plans.iter().find(|p|p.id==id)),"pending":self.journal.plans.iter().filter(|p|p.status=="pending_review").count()})
     }
     pub fn set_notifier(&mut self, notify: Arc<dyn Fn(&str) + Send + Sync>) {
         self.notifier = Some(notify)
@@ -568,7 +580,7 @@ impl Broker {
                 if b.focus_plan.as_ref().is_some_and(|id| !b.journal.plans.iter().any(|plan| &plan.id == id)) {
                     b.focus_plan = None;
                 }
-                if let Err(error) = persist(&b.dir.join("journal-v1.json"), &b.journal) {
+                if let Err(error) = archive::save(&b.dir, &b.journal) {
                     b.journal.plans = previous;
                     b.focus_plan = previous_focus;
                     return Err(error);
@@ -956,6 +968,7 @@ impl Broker {
             if proposal.command.trim().is_empty() || proposal.command.len() > 131_070 {
                 return Err("Provide a nonempty command up to 128 KiB.".into());
             }
+            proposal.explanation.validate_command(&proposal.command)?;
             return self.tool(credential, "branchline_propose_plan", json!({
                 "schemaVersion": proposal.schema_version,
                 "repositoryPath": proposal.repository_path,
@@ -1065,7 +1078,7 @@ impl Broker {
                 Ok(catalog)
             }
             "branchline_capabilities" => Ok(
-                json!({"schemaVersion":SCHEMA,"operations":["command.execute"],"scope":"git_github_workflows_only","proposalTool":"branchline_propose_command","commandExecution":{"shell":"/bin/sh","preservesCommand":true,"approval":"whole_request_only","effectsVerified":false,"interactive":false,"timeoutSeconds":{"default":120,"maximum":600},"maximumCommandBytes":131070,"maximumRequestBytes":1048576,"output":"withheld; captured byte counts and digests only"},"catalogTool":"branchline_command_catalog","waitTool":"branchline_wait_for_result","waitTimeoutMs":{"default":20000,"maximum":25000},"timeoutIsApproval":false,"approval":"Manual review by default. Native users may enable connection/repository-scoped, session-limited automatic approval rules. MCP cannot configure rules. Always request review and wait for actual results.","localObservations":{"collection":"automatic_read_only","scope":"starting_repository","phases":["preview","before_execution","after_execution"],"fields":["branch","head","staged_paths","index_blob_ids","file_modes"],"network":false,"atomic":false,"verifiesRemoteEffects":false},"autoApproval":{"available":true,"default":"manual","configuration":"native_only","duration":"broker_session_or_shorter","wholeRequestOnly":true},"explanationGuidance":"Apply only to consequential Git/GitHub effects. Unrelated services use normal tools and permissions; Branchline is not a general approval fallback. Use a short action title; explain the user goal, ordered changes, repository/worktree, file scope, source/destination refs, PR head/base, conditions and specific unknowns. Distinguish inspected snapshots from execution results and prior consent from native approval. Structured review details never rewrite the command or prove all effects."}),
+                json!({"schemaVersion":SCHEMA,"operations":["command.execute"],"scope":"git_github_workflows_only","proposalTool":"branchline_propose_command","commandExecution":{"shell":"/bin/sh","preservesCommand":true,"approval":"whole_request_only","effectsVerified":false,"interactive":false,"timeoutSeconds":{"default":120,"maximum":600},"maximumCommandBytes":131070,"maximumRequestBytes":1048576,"output":"withheld; captured byte counts and digests only"},"catalogTool":"branchline_command_catalog","waitTool":"branchline_wait_for_result","waitTimeoutMs":{"default":20000,"maximum":25000},"timeoutIsApproval":false,"approval":"Manual review by default. Native users may enable connection/repository-scoped, session-limited automatic approval rules. MCP cannot configure rules. Always request review and wait for actual results.","localObservations":{"collection":"automatic_read_only","scope":"starting_repository","phases":["preview","before_execution","after_execution"],"fields":["branch","head","staged_paths","index_blob_ids","file_modes","operation","unresolved_conflicts"],"network":false,"atomic":false,"verifiesRemoteEffects":false},"autoApproval":{"available":true,"default":"manual","configuration":"native_only","duration":"broker_session_or_shorter","wholeRequestOnly":true},"explanationGuidance":"Apply only to consequential Git/GitHub effects. Unrelated services use normal tools and permissions; Branchline is not a general approval fallback. Use a short action title; explain the user goal, ordered changes, repository/worktree, file scope, source/destination refs, PR head/base, conditions and specific unknowns. Distinguish inspected snapshots from execution results and prior consent from native approval. Explain each meaningful command section using optional explanation.sections (title, exact command fragment, explanation) in source order. Cover purpose, targets, dependencies and failure behavior. AI groupings are unverified, even when text matches. Older schemas can use numbered impact text. Structured review details never rewrite the command or prove all effects."}),
             ),
             "branchline_inspect" => {
                 let query = args
@@ -1114,6 +1127,7 @@ impl Broker {
                         return Err("Write a short, nonempty human-friendly summary, reason, and impact (up to 1,000 characters each).".into());
                     }
                 }
+                proposal.explanation.validate_sections()?;
                 if proposal.explanation.uncertainties.len() > 8
                     || proposal
                         .explanation
@@ -1147,11 +1161,11 @@ impl Broker {
                     .journal
                     .plans
                     .iter()
-                    .filter(|p| p.client_id == client.id)
+                    .filter(|p| p.client_id == client.id && !cancellation_finished(&p.status))
                     .count()
                     >= 100
                 {
-                    return Err("This connection has reached its 100-request journal limit. Review/export existing activity before enrolling another connection.".into());
+                    return Err("This connection has 100 unfinished requests. Finish, deny or cancel an existing request before submitting another. Completed and archived history do not count toward this limit.".into());
                 }
                 let parsed = proposal
                     .steps
@@ -1210,7 +1224,10 @@ impl Broker {
                 );
                 let result = Self::redacted(&plan, client.content);
                 self.journal.plans.push(plan);
-                self.save()?;
+                if let Err(error) = self.save() {
+                    self.journal.plans.pop();
+                    return Err(error);
+                }
                 Ok(result)
             }
             "branchline_request_review" | "branchline_get_plan" | "branchline_cancel_plan" => {
