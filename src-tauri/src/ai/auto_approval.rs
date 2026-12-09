@@ -66,6 +66,12 @@ fn scope_digest(grant: &Grant) -> String {
 }
 
 impl Store {
+    pub fn may_match(&self, plan: &Plan) -> bool {
+        self.grants.iter().any(|g| g.record.client_id == plan.client_id
+            && (g.record.all_repositories || g.record.repository == plan.repository)
+            && !g.excluded.contains(&plan.id)
+            && g.deadline.is_none_or(|d| Instant::now() < d))
+    }
     pub fn clear(&mut self) { self.grants.clear(); }
     pub fn revoke(&mut self, id: &str) { self.grants.retain(|g| g.record.id != id && g.record.client_id != id); }
     pub fn status(&self) -> Vec<GrantRecord> {
@@ -153,8 +159,8 @@ pub(super) fn dispatch(shared: &Shared, id: &str) {
     let candidate = {
         let Ok(mut b) = shared.lock() else { return; };
         if !b.auto_candidates.remove(id) { return; }
-        let Some(p) = b.journal.plans.iter().find(|p| p.id == id && p.status == "pending_review") else { return; };
-        b.auto_approval.matching(p).map(|grant| (p.clone(), grant))
+        b.journal.plans.iter().find(|p| p.id == id && p.status == "pending_review")
+            .and_then(|p| b.auto_approval.matching(p).map(|grant| (p.clone(), grant)))
     };
     let Some((plan, grant)) = candidate else {
         notify_manual(shared, id, None);
@@ -175,7 +181,7 @@ fn notify_manual(shared: &Shared, id: &str, reason: Option<String>) {
         b.focus_plan = b.journal.auto_open.then(|| id.to_string());
         let _ = b.save();
         if review_signals::should_dispatch(true, b.journal.auto_open, b.journal.notifications) {
-            if let Some(notify) = &b.notifier { notify(id); }
+            if let Some(notify) = &b.notifier { notify(id, b.journal.auto_open, b.journal.notifications); }
         }
     }
 }

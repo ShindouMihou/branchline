@@ -1,4 +1,4 @@
-use crate::{windows, Connector};
+use crate::{approval_alert, windows};
 use std::sync::atomic::{AtomicI32, Ordering};
 use tauri::{Emitter, Manager};
 use tauri_plugin_notification::NotificationExt;
@@ -31,7 +31,7 @@ pub fn install(app: &tauri::AppHandle) -> Result<(), String> {
             };
             let app = handle.clone();
             let _ = handle.run_on_main_thread(move || {
-                if let Err(error) = show_request(&app, &id) {
+                if let Err(error) = show_request(&app, &id, true) {
                     eprintln!("Could not open the notification's request: {error}");
                 }
             });
@@ -39,35 +39,27 @@ pub fn install(app: &tauri::AppHandle) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-fn show_request(app: &tauri::AppHandle, id: &str) -> Result<(), String> {
-    let root = app
-        .state::<Connector>()
-        .0
-        .as_ref()
-        .map_err(Clone::clone)?
-        .lock()
-        .map_err(|_| "Connector unavailable")?
-        .review_repository(id)
-        .ok_or("This request is no longer available")?;
-    let label = app.state::<windows::Windows>().route(app, Some(root), id)?;
-    if let Some(window) = app.get_webview_window(&label) {
-        window
-            .emit("ai-review-requested", id)
-            .map_err(|error| error.to_string())?;
-    }
-    Ok(())
+pub fn show_request(app: &tauri::AppHandle, id: &str, select: bool) -> Result<(), String> {
+    app.state::<windows::Windows>()
+        .show_approval(app, id, select)?;
+    approval_alert::hide_for_review(app)?;
+    let event = if select {
+        "ai-review-selected"
+    } else {
+        "ai-review-requested"
+    };
+    app.emit_to(windows::APPROVAL, event, id)
+        .map_err(|error| error.to_string())
 }
 
-pub fn dispatch(app: &tauri::AppHandle, id: &str) {
-    let options = app.state::<Connector>().0.as_ref().ok().and_then(|broker| {
-        broker
-            .lock()
-            .ok()
-            .and_then(|broker| broker.review_alert_options(id))
-    });
-    let Some((auto_open, notifications)) = options else {
-        return;
-    };
+pub fn dispatch(app: &tauri::AppHandle, id: &str, auto_open: bool, notifications: bool) {
+    if auto_open {
+        let result = if approval_alert::foreground(app) { show_request(app, id, false) } else { approval_alert::route(app,id) };
+        match result {
+            Ok(()) => return,
+            Err(error) => eprintln!("Could not present the AI request: {error}"),
+        }
+    }
     if notifications {
         let notification_id = app
             .state::<Attention>()
@@ -83,11 +75,6 @@ pub fn dispatch(app: &tauri::AppHandle, id: &str) {
             .show()
         {
             eprintln!("Could not prepare the AI request notification: {error}");
-        }
-    }
-    if auto_open {
-        if let Err(error) = show_request(app, id) {
-            eprintln!("Could not focus the AI request: {error}");
         }
     }
 }

@@ -4,6 +4,7 @@ mod git;
 mod skills;
 mod windows;
 mod review_attention;
+mod approval_alert;
 mod updates;
 use std::sync::Arc;
 use tauri::{Emitter, Manager};
@@ -12,13 +13,18 @@ fn frontend_ready(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, windows::Windows>,
 ) -> Result<(), String> {
-    if state.ready(window.label())? {
+    if window.label() == approval_alert::LABEL { return approval_alert::ready(&window); }
+    let (show, check_updates) = state.ready(window.label())?;
+    if show {
         let handle = window.app_handle().clone();
         let label = window.label().to_string();
         let app = handle.clone();
         handle.run_on_main_thread(move || {
             if let Err(error) = windows::reveal(&app, &label) {
                 eprintln!("Could not reveal the ready window: {error}");
+            }
+            if check_updates {
+                let _ = app.emit_to(label.as_str(), "check-for-app-updates", ());
             }
         }).map_err(|error| error.to_string())?;
     }
@@ -29,6 +35,7 @@ fn window_context(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, windows::Windows>,
 ) -> Result<serde_json::Value, String> {
+    if window.label() == approval_alert::LABEL { return Ok(serde_json::json!({"root":null,"fresh":false})); }
     state.context(window.label())
 }
 #[tauri::command]
@@ -37,6 +44,27 @@ fn new_window(
     state: tauri::State<'_, windows::Windows>,
 ) -> Result<String, String> {
     state.create(&app, None)
+}
+#[tauri::command]
+fn dismiss_approval_window(window: tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() != windows::APPROVAL {
+        return Err("Expected the approval window".into());
+    }
+    let app = window.app_handle();
+    app.state::<windows::Windows>().dismiss_approval(app)
+}
+#[tauri::command]
+async fn open_review_repository(window: tauri::WebviewWindow, plan_id: String) -> Result<(), String> {
+    if window.label() != windows::APPROVAL {
+        return Err("Expected the approval window".into());
+    }
+    let app = window.app_handle();
+    let broker = app.state::<Connector>().0.as_ref().map_err(Clone::clone)?.clone();
+    let root = tauri::async_runtime::spawn_blocking(move || {
+        broker.lock().map_err(|_| "Connector unavailable")?.review_repository(&plan_id)
+            .ok_or("Request no longer available")
+    }).await.map_err(|error| error.to_string())??;
+    app.state::<windows::Windows>().open_repository(app, root)
 }
 #[tauri::command]
 async fn skill_setup(
@@ -112,6 +140,10 @@ async fn ai_request(
         .review(window.label());
     let broker = state.0.as_ref().map_err(Clone::clone)?.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let request = match request {
+            ai::Native::ReviewStatus { plan_id: None } => ai::Native::ReviewStatus { plan_id: focus.clone() },
+            other => other,
+        };
         let mut result = ai::Broker::native(&broker, request)?;
         if let Some(object) = result.as_object_mut() {
             if object.contains_key("focusPlanId") {
@@ -229,17 +261,23 @@ fn main() {
     let mut context = tauri::generate_context!();
     let background = args.iter().any(|arg| arg == "--mcp-background");
     for window in &mut context.config_mut().app.windows {
+        window.create = !background;
         window.visible = false;
         window.focus = false;
     }
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Tao activates regular apps during launch, even with no windows and open -g.
+    #[cfg(target_os = "macos")]
+    let builder = builder.activate_ignoring_other_apps(!background);
+    builder
         .manage(windows::Windows::new(!background))
         .manage(review_attention::Attention::default())
+        .manage(approval_alert::Alerts::default())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .setup(|app| {
+        .setup(move |app| {
             let menu = tauri::menu::Menu::default(app.handle())?;
             let item = tauri::menu::MenuItem::with_id(
                 app,
@@ -260,21 +298,33 @@ fn main() {
                 }
             }
             app.set_menu(menu)?;
+            let handle = app.handle().clone();
+            let notify: ai::ReviewNotifier = Arc::new(move |id, auto_open, notifications| {
+                let app = handle.clone();
+                let plan_id = id.to_string();
+                let _ = handle.run_on_main_thread(move || {
+                    review_attention::dispatch(&app, &plan_id, auto_open, notifications);
+                });
+            });
             let broker = app
                 .path()
                 .app_local_data_dir()
-                .map_err(|e| e.to_string())
-                .and_then(|p| ai::Broker::start(p.join("ai")));
+                .map_err(|error| error.to_string())
+                .and_then(|path| ai::Broker::start_with_notifier(path.join("ai"), Some(notify)));
             if let Ok(shared) = &broker {
                 let handle = app.handle().clone();
-                if let Ok(mut broker) = shared.lock() {
-                    broker.set_notifier(Arc::new(move |id| {
-                        let app = handle.clone();
-                        let plan_id = id.to_string();
-                        let _ = handle.run_on_main_thread(move || {
-                            review_attention::dispatch(&app, &plan_id);
-                        });
-                    }));
+                shared.lock().map_err(|_| "AI connector unavailable")?.alert_changed = Some(Arc::new(move |id| {
+                    // Only an existing alert consumes updates. This event never presents a window.
+                    if handle.get_webview_window(approval_alert::LABEL).is_some() {
+                        let _ = handle.emit_to(approval_alert::LABEL, "ai-alert-updated", id);
+                    }
+                }));
+            }
+            if background {
+                if let Err(error) = &broker {
+                    eprintln!("Background connector could not start: {error}");
+                    app.handle().exit(1);
+                    return Ok(());
                 }
             }
             let installer = Arc::new(skills::Installer::new(
@@ -295,10 +345,19 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             request,
+            approval_alert::approval_alert_status,
+            approval_alert::approval_alert_summary,
+            approval_alert::set_approval_alert_expanded,
+            approval_alert::decide_approval_alert,
+            approval_alert::open_approval_from_alert,
+            approval_alert::return_to_compact_alert,
+            approval_alert::dismiss_approval_alert,
             ai_request,
             frontend_ready,
             window_context,
             new_window,
+            open_review_repository,
+            dismiss_approval_window,
             skill_setup,
             open_setup_docs,
             open_github_pull_request,
@@ -307,12 +366,8 @@ fn main() {
         ])
         .on_menu_event(|app, event| {
             if event.id().as_ref() == "check-app-updates" {
-                let windows = app.webview_windows();
-                if let Some(window) = windows.values().find(|window| window.is_focused().unwrap_or(false)).or_else(|| windows.values().next()) {
-                    let _ = window.unminimize();
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                    let _ = window.emit("check-for-app-updates", ());
+                if let Err(error) = app.state::<windows::Windows>().reopen(app, true) {
+                    eprintln!("Could not open the workspace for updates: {error}");
                 }
             }
             if event.id().as_ref() == "new-window" {
@@ -320,7 +375,15 @@ fn main() {
             }
         })
         .on_window_event(|window, event| {
+            if window.label() == windows::APPROVAL {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    if window.state::<windows::Windows>().dismiss_approval(window.app_handle()).is_ok() {
+                        api.prevent_close();
+                    }
+                }
+            }
             if matches!(event, tauri::WindowEvent::Destroyed) {
+                if window.label() == approval_alert::LABEL { approval_alert::destroyed(window.app_handle()); }
                 window.state::<windows::Windows>().remove(window.label());
             }
         })
@@ -331,10 +394,15 @@ fn main() {
             if matches!(&event, tauri::RunEvent::Ready) {
                 set_dock_icon();
             }
+            if let tauri::RunEvent::ExitRequested { code: None, ref api, .. } = event {
+                if app.state::<approval_alert::Alerts>().keep_broker_alive() { api.prevent_exit(); }
+            }
             // A deliberate Dock/Finder open should reveal a background instance.
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = event {
-                app.state::<windows::Windows>().reopen(app);
+                if let Err(error) = app.state::<windows::Windows>().reopen(app, false) {
+                    eprintln!("Could not reopen the workspace: {error}");
+                }
             }
         });
 }

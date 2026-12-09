@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Branchline request</title>
+  <script type="module" src="/src/approval-alert.ts"></script>
+</head>
+<body>
+  <main class="approval-alert" aria-labelledby="alert-title">
+    <header>
+      <img src="/assets/branchline-mark.svg" alt="Branchline" width="21" height="21">
+      <span id="alert-context"></span>
+      <span class="compact-branch" hidden><i data-lucide="git-branch" aria-hidden="true"></i><span id="compact-branch"></span></span>
+      <span id="alert-count"></span>
+      <button class="icon-button" id="alert-expand" aria-controls="alert-summary" aria-expanded="false" aria-label="Expand request summary" title="Expand request summary" disabled>
+        <i data-lucide="maximize-2" aria-hidden="true"></i><i data-lucide="minimize-2" aria-hidden="true"></i>
+      </button>
+      <button class="icon-button" id="alert-dismiss" aria-label="Dismiss alert" title="Dismiss alert">×</button>
+    </header>
+    <section class="alert-content">
+      <div class="alert-overview">
+        <h1 id="alert-title">Review request</h1>
+        <span class="branch-context" hidden><i data-lucide="git-branch" aria-hidden="true"></i><span id="alert-branch"></span></span>
+        <p id="alert-risk" role="status"></p>
+        <p id="alert-impact"></p>
+        <p id="compact-purpose"></p>
+        <div class="alert-purpose-group"><h2>AI summary</h2><p id="alert-purpose"></p></div>
+        <div class="alert-command-block">
+          <div id="alert-command-label" class="command-label">Command</div>
+          <code id="alert-command"></code>
+        </div>
+        <details id="alert-input" hidden><summary>Standard input</summary><pre></pre></details>
+        <details id="alert-risk-details" hidden><summary>Command risks</summary><ul></ul></details>
+        <p id="alert-status" role="status"></p>
+      </div>
+      <section id="alert-summary" hidden aria-label="Planned actions">
+        <h2>Planned actions</h2>
+        <ol id="alert-steps" role="list"></ol>
+        <button id="alert-more" class="ai-text-button" hidden></button>
+        <p id="alert-summary-note" role="status"></p>
+      </section>
+    </section>
+    <footer>
+      <button id="alert-details" class="ai-text-button" disabled><span id="alert-details-label">Open details</span> <span aria-hidden="true">↗</span></button>
+      <button id="alert-deny" class="ai-secondary-button" disabled>Deny</button>
+      <button id="alert-review" class="primary" aria-controls="alert-summary" title="Expand the full command before approving">Review and approve</button>
+      <button id="alert-approve" class="primary" hidden disabled>Approve</button>
+    </footer>
+  </main>
+</body>
+</html>

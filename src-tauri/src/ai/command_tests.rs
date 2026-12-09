@@ -203,7 +203,7 @@ fn native_alert_dispatch_preserves_each_new_review_and_independent_preferences()
     let (_dir, broker, credential, _repo) = fixture();
     let hits = Arc::new(Mutex::new(Vec::new()));
     let captured = hits.clone();
-    broker.lock().unwrap().set_notifier(Arc::new(move |id| {
+    broker.lock().unwrap().set_notifier(Arc::new(move |id, _, _| {
         captured.lock().unwrap().push(id.to_string());
     }));
     Broker::native(&broker, Native::AutoOpen { enabled: false }).unwrap();
@@ -288,3 +288,77 @@ fn pr_edit_stdin_preview_is_bound_to_the_exact_request_without_executing_github(
 }
 
 mod auto_approval_tests;
+
+#[test]
+fn deferred_review_requires_the_completed_preview_and_respects_early_denial() {
+    let (_dir, shared, credential, repo) = fixture();
+    let proposal = |key: &str| json!({
+        "schemaVersion":1, "repositoryPath":repo, "command":"git add -- first.txt",
+        "idempotencyKey":key, "explanation":{"summary":"Stage file", "reason":"Review fixture",
+        "impact":"Stage first.txt", "uncertainties":[]}
+    });
+    let mut broker = shared.lock().unwrap();
+    let mut plans = Vec::new();
+    for key in ["denied", "waiting"] {
+        let plan = broker.tool_with_preview(&credential, "branchline_propose_command", proposal(key), true, None).unwrap();
+        assert!(plan["preview"].is_null());
+        broker.tool(&credential, "branchline_request_review", json!({"planId":plan["id"]})).unwrap();
+        plans.push(plan);
+    }
+    drop(broker);
+    assert!(Broker::native(&shared, approval(&plans[1], 1, true, false)).is_err());
+    Broker::native(&shared, Native::Decline { plan_id:plans[0]["id"].as_str().unwrap().into(), reason:None }).unwrap();
+    super::review_preview::schedule(&shared);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while shared.lock().unwrap().preview_worker_running {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let id = plans[1]["id"].as_str().unwrap().to_owned();
+    let queue = Broker::native(&shared, Native::ReviewStatus { plan_id:Some(id.clone()) }).unwrap();
+    assert_eq!(queue["plans"].as_array().unwrap().len(), 1);
+    assert!(queue["selectedPlan"]["preview"]["commandDetails"].is_array());
+    assert_ne!(queue["selectedPlan"]["digest"], plans[1]["digest"]);
+    assert!(Broker::native(&shared, approval(&plans[1], 1, true, false)).is_err());
+    let broker = shared.lock().unwrap();
+    assert_eq!(broker.journal.plans[0].status, "cancelled");
+    assert!(broker.journal.plans[0].preview.is_none());
+    assert!(!repo.join(".git/index").exists());
+}
+
+#[test]
+fn deferred_approval_returns_to_manual_review_if_the_rule_expires_or_preview_fails() {
+    for fail in [false, true] {
+        let (_dir, shared, credential, repo) = fixture();
+        let alerts = Arc::new(Mutex::new(Vec::new()));
+        let captured = alerts.clone();
+        let mut broker = shared.lock().unwrap();
+        broker.set_notifier(Arc::new(move |id, _, _| captured.lock().unwrap().push(id.to_owned())));
+        drop(broker);
+        let mut rule = json!({"clientId":credential.client_id,"repository":repo,"sessionWide":true,"operations":[],"confirmed":true});
+        let scope = Broker::native(&shared, serde_json::from_value(json!({"op":"auto_approval_preview","request":rule})).unwrap()).unwrap();
+        rule["previewDigest"] = scope["digest"].clone();
+        Broker::native(&shared, serde_json::from_value(json!({"op":"auto_approval_grant","request":rule})).unwrap()).unwrap();
+        let mut broker = shared.lock().unwrap();
+        let plan = broker.tool_with_preview(&credential, "branchline_propose_plan", input("fallback", &[&["add", "first.txt"]]), true, None).unwrap();
+        let id = plan["id"].as_str().unwrap();
+        broker.tool(&credential, "branchline_request_review", json!({"planId":id})).unwrap();
+        assert!(alerts.lock().unwrap().is_empty());
+        if fail {
+            fs::rename(repo.join(".git"), repo.join("unavailable-git")).unwrap();
+        } else {
+            broker.auto_approval.clear();
+        }
+        drop(broker);
+        super::review_preview::schedule(&shared);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while shared.lock().unwrap().preview_worker_running {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(*alerts.lock().unwrap(), vec![id.to_owned()]);
+        let broker = shared.lock().unwrap();
+        assert_eq!(broker.journal.plans[0].status, if fail {"blocked"} else {"pending_review"});
+        assert!(broker.journal.plans[0].approval.is_none());
+    }
+}

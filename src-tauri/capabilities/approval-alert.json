@@ -1,0 +1,5 @@
+{
+  "identifier": "approval-alert",
+  "windows": ["approval-alert"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

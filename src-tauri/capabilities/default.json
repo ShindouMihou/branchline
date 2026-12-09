@@ -1,7 +1,7 @@
 {
   "identifier": "default",
   "windows": [
-    "main", "repo-*"
+    "main", "repo-*", "approval"
   ],
   "permissions": [
     "core:default",

@@ -6,7 +6,7 @@ fn gate_cycle_01_only_reviews_alert_and_focus_respects_independent_preferences()
     let (_dir,broker,credential,repo)=fixture();
     let raised=Arc::new(AtomicUsize::new(0));
     let count=raised.clone();
-    broker.lock().unwrap().set_notifier(Arc::new(move |_| {count.fetch_add(1,Ordering::SeqCst);}));
+    broker.lock().unwrap().set_notifier(Arc::new(move |_, _, _| {count.fetch_add(1,Ordering::SeqCst);}));
     let plan=mcp::forward(&credential,"branchline_propose_command",request(&repo,"no-premature-focus","git status --short")).unwrap();
     mcp::forward(&credential,"branchline_inspect",json!({"repositoryPath":repo,"query":"status"})).unwrap();
     mcp::forward(&credential,"branchline_get_plan",json!({"planId":plan["id"]})).unwrap();
@@ -161,4 +161,35 @@ fn gate_cycle_08_source_permission_changes_apply_to_existing_plans_and_inspectio
     assert_eq!(shown["plan"]["preview"]["commandDetails"],plan["preview"]["commandDetails"]);
     assert!(shown["plan"]["approval"].is_null());
     assert!(!repo.join(".git/index").exists());
+}
+
+#[test]
+fn compact_alert_queue_preserves_routing_and_uses_the_reviewed_digest() {
+    let (_dir, broker, credential, repo) = fixture();
+    let propose_id = |key: &str, command: &str| {
+        let plan = propose(&broker, &credential, &repo, key, command);
+        plan["id"].as_str().unwrap().to_owned()
+    };
+    let system_only = propose_id("system-only", "git status");
+    let first = propose_id("compact-one", "git add -- example.txt");
+    let second = propose_id("compact-two", "git push origin main");
+    let mut ids = vec![first.clone(), second.clone()];
+    let status = || broker.lock().unwrap();
+    let first_view = status().alert_status(&mut ids, Some(&system_only));
+    assert_eq!(first_view.pending, 2);
+    assert_eq!(first_view.plan.unwrap().id, first);
+    let selected = status().alert_status(&mut ids, Some(&second)).plan.unwrap();
+    assert_eq!(selected.id, second);
+    assert!(!selected.can_approve);
+    let fresh = status().alert_status(&mut ids, Some(&first)).plan.unwrap();
+    assert!(Broker::native(&broker, Native::Approve {
+        plan_id:first.clone(), digest:format!("stale-{}",fresh.digest), through:1,
+        acknowledge:true, acknowledged_risks:fresh.risks,
+    }).is_err());
+    Broker::native(&broker, Native::Decline {plan_id:first.clone(),reason:None}).unwrap();
+    let remaining = status().alert_status(&mut ids, Some(&first));
+    assert_eq!(remaining.pending,1);
+    assert_eq!(remaining.plan.unwrap().id,second);
+    ids.clear();
+    assert!(status().alert_status(&mut ids, Some(&system_only)).plan.is_none());
 }

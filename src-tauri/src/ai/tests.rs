@@ -523,7 +523,7 @@ fn old_repository_connections_migrate_to_global_scopes_and_prompt_only_once() {
     assert!(legacy.clients[0].root.is_empty());
     let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let hits = count.clone();
-    b.lock().unwrap().set_notifier(Arc::new(move |_| {
+    b.lock().unwrap().set_notifier(Arc::new(move |_, _, _| {
         hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }));
     staged(&repo);
@@ -817,7 +817,7 @@ fn wait_timeout_never_approves_executes_or_raises_the_app() {
     let observed = raises.clone();
     b.lock()
         .unwrap()
-        .set_notifier(std::sync::Arc::new(move |_| {
+        .set_notifier(std::sync::Arc::new(move |_, _, _| {
             observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }));
     let result = mcp::forward(

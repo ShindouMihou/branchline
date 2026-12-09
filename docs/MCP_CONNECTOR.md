@@ -57,7 +57,7 @@ The app binds its system shell executable and initial working-directory identity
 
 Connections are global. Pass an absolute `repositoryPath`; known IDs from `branchline_repositories` are a convenience. Metadata includes paths, branches, commit messages/authors, and staged-file names. Optional source-diff access remains a separate connection preference. Ordinary inspection does not approve execution or open a review prompt.
 
-A cold MCP connection may start the app hidden in the background. `branchline_request_review` raises the matching repository window when automatic prompts are enabled, which is the default. The window opening never grants approval. Revocation/disablement prevents new approval; cancellation takes effect at command boundaries and cannot recall completed or already-sent effects.
+A cold MCP connection may start the app hidden in the background. `branchline_request_review` shows a compact corner alert when Branchline is in the background and automatic prompts are enabled (the default). Open details raises the shared approval window for that request. While Branchline is active, requests go to the shared review window directly. The window opening never grants approval. Revocation/disablement prevents new approval; cancellation takes effect at command boundaries and cannot recall completed or already-sent effects.
 
 ## MCP tools
 
@@ -120,7 +120,7 @@ Official instructions: https://learn.chatgpt.com/docs/extend/mcp
 
 ### Background startup
 
-A cold MCP connection launches the packaged application with `--mcp-background`. The main window is created hidden and unfocused before startup, so inspection and proposal calls do not show it. An explicit review request reveals and focuses the window when automatic review prompts are enabled. Opening Branchline from the Dock/Finder also reveals the background window.
+A cold MCP connection launches the packaged application with `--mcp-background`. The broker starts without loading a repository workspace. With review prompts enabled, a review request shows a corner alert while another app is active. Opening details brings the selected request into the shared review window. Opening Branchline from the Dock or Finder returns to an open review or opens the workspace.
 
 
 ### Background work and time limits

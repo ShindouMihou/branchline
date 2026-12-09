@@ -189,7 +189,7 @@ fn supplied_pr_input_must_belong_to_one_command_and_is_never_a_general_pipe() {
 fn pausing_between_review_and_policy_dispatch_restores_the_manual_prompt_once() {
     let (_dir,broker,credential,repo)=fixture();
     let alerts=Arc::new(Mutex::new(0));let observed=alerts.clone();
-    broker.lock().unwrap().set_notifier(Arc::new(move |_| *observed.lock().unwrap()+=1));
+    broker.lock().unwrap().set_notifier(Arc::new(move |_, _, _| *observed.lock().unwrap()+=1));
     grant(&broker,&credential,&repo,&["stage"],false);
     let plan=command(&broker,&credential,&repo,"dispatch-race","git add -- first.txt");
     broker.lock().unwrap().tool(&credential,"branchline_request_review",json!({"planId":plan["id"]})).unwrap();
@@ -206,7 +206,7 @@ fn pausing_between_review_and_policy_dispatch_restores_the_manual_prompt_once() 
 fn blocked_requests_are_not_hidden_by_broad_session_rules() {
     let (_dir,broker,credential,repo)=fixture();
     let alerts=Arc::new(Mutex::new(0));let observed=alerts.clone();
-    broker.lock().unwrap().set_notifier(Arc::new(move |_| *observed.lock().unwrap()+=1));
+    broker.lock().unwrap().set_notifier(Arc::new(move |_, _, _| *observed.lock().unwrap()+=1));
     grant(&broker,&credential,&repo,&[],true);
     let plan=command(&broker,&credential,&repo,"blocked-wide","git add -- first.txt");
     {let mut b=broker.lock().unwrap();let p=b.plan_mut(plan["id"].as_str().unwrap()).unwrap();p.status="blocked".into();p.preview=None;}

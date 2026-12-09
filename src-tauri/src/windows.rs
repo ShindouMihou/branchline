@@ -3,6 +3,9 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tauri::Manager;
+
+pub const APPROVAL: &str = "approval";
+
 struct Session {
     service: Arc<Mutex<git::Service>>,
     root: Option<String>,
@@ -10,6 +13,7 @@ struct Session {
     ready: bool,
     reveal: bool,
     review: Option<String>,
+    check_updates: bool,
 }
 impl Session {
     fn new(root: Option<String>, fresh: bool, reveal: bool) -> Self {
@@ -20,6 +24,7 @@ impl Session {
             ready: false,
             reveal,
             review: None,
+            check_updates: false,
         }
     }
 }
@@ -30,10 +35,11 @@ pub struct Windows {
 impl Windows {
     pub fn new(reveal: bool) -> Self {
         Self {
-            sessions: Mutex::new(HashMap::from([(
-                "main".into(),
-                Session::new(None, false, reveal),
-            )])),
+            sessions: Mutex::new(if reveal {
+                HashMap::from([("main".into(), Session::new(None, false, true))])
+            } else {
+                HashMap::new()
+            }),
             next: std::sync::atomic::AtomicU64::new(1),
         }
     }
@@ -63,14 +69,14 @@ impl Windows {
     pub fn review(&self, label: &str) -> Option<String> {
         self.sessions.lock().ok()?.get(label)?.review.clone()
     }
-    pub fn ready(&self, label: &str) -> Result<bool, String> {
+    pub fn ready(&self, label: &str) -> Result<(bool, bool), String> {
         let mut sessions = self
             .sessions
             .lock()
             .map_err(|_| "Window state unavailable")?;
         let s = sessions.get_mut(label).ok_or("Unknown Branchline window")?;
         s.ready = true;
-        Ok(s.reveal)
+        Ok((s.reveal, std::mem::take(&mut s.check_updates)))
     }
     pub fn remove(&self, label: &str) {
         if let Ok(mut sessions) = self.sessions.lock() {
@@ -99,60 +105,137 @@ impl Windows {
             .find(|(_, s)| root.is_some() && s.root == *root)
             .map(|(label, _)| label.clone())
     }
-    pub fn route(
+    pub fn open_repository(&self, app: &tauri::AppHandle, root: String) -> Result<(), String> {
+        if let Some(label) = self.matching(&Some(root.clone())) {
+            reveal(app, &label)
+        } else {
+            self.create(app, Some(root)).map(|_| ())
+        }
+    }
+    pub fn show_approval(
         &self,
         app: &tauri::AppHandle,
-        root: Option<String>,
         plan: &str,
-    ) -> Result<String, String> {
-        let matching = self.matching(&root);
-        let label = if let Some(label) = matching {
-            label
+        select: bool,
+    ) -> Result<(), String> {
+        if let Some(window) = app.get_webview_window(APPROVAL) {
+            let ready = {
+                let mut sessions = self
+                    .sessions
+                    .lock()
+                    .map_err(|_| "Window state unavailable")?;
+                let session = sessions.get_mut(APPROVAL).ok_or("Approval window closed")?;
+                if select || !session.reveal {
+                    session.review = Some(plan.into());
+                    session.reveal = true;
+                }
+                session.ready
+            };
+            if ready && !window.is_focused().unwrap_or(false) {
+                reveal(app, APPROVAL)?;
+            }
         } else {
-            self.create(app, root)?
-        };
-        let ready = {
+            let mut session = Session::new(None, true, true);
+            session.review = Some(plan.into());
+            self.sessions
+                .lock()
+                .map_err(|_| "Window state unavailable")?
+                .insert(APPROVAL.into(), session);
+            if let Err(error) = tauri::WebviewWindowBuilder::new(
+                app,
+                APPROVAL,
+                tauri::WebviewUrl::App("index.html?approval=1".into()),
+            )
+            .title("Branchline · AI requests")
+            .visible(false)
+            .focused(false)
+            .inner_size(760., 640.)
+            .min_inner_size(480., 360.)
+            .build()
+            {
+                self.remove(APPROVAL);
+                return Err(error.to_string());
+            }
+        }
+        Ok(())
+    }
+    pub fn dismiss_approval(&self, app: &tauri::AppHandle) -> Result<(), String> {
+        let window = app
+            .get_webview_window(APPROVAL)
+            .ok_or("Approval window closed")?;
+        window.hide().map_err(|error| error.to_string())?;
+        if let Some(session) = self
+            .sessions
+            .lock()
+            .map_err(|_| "Window state unavailable")?
+            .get_mut(APPROVAL)
+        {
+            session.review = None;
+            session.reveal = false;
+        }
+        use tauri::Emitter;
+        app.emit_to(APPROVAL, "ai-review-dismissed", ())
+            .map_err(|error| error.to_string())
+    }
+    pub fn reopen(&self, app: &tauri::AppHandle, check_updates: bool) -> Result<(), String> {
+        // macOS can send Reopen while an alert is activating its full review window.
+        // A workspace opened here would cover the request the user just selected.
+        if !check_updates {
+            let reviewing = self.sessions.lock().map_err(|_| "Window state unavailable")?
+                .get(APPROVAL).filter(|s| s.reveal).map(|s| s.ready);
+            if let Some(ready) = reviewing {
+                if ready {
+                    if let Some(window) = app.get_webview_window(APPROVAL) {
+                        if !window.is_focused().unwrap_or(false) {
+                            reveal(app, APPROVAL)?;
+                        }
+                    }
+                }
+                return Ok(());
+            }
+        }
+        let target = {
             let mut sessions = self
                 .sessions
                 .lock()
                 .map_err(|_| "Window state unavailable")?;
-            let s = sessions.get_mut(&label).ok_or("Window closed")?;
-            s.review = Some(plan.into());
-            s.reveal = true;
-            s.ready
-        };
-        if ready {
-            reveal(app, &label)?;
-        }
-        Ok(label)
-    }
-    pub fn reopen(&self, app: &tauri::AppHandle) {
-        let target = {
-            let mut sessions = match self.sessions.lock() {
-                Ok(s) => s,
-                Err(_) => return,
-            };
-            let label = sessions
-                .keys()
+            let mut workspace_labels = sessions.keys().filter(|label| label.as_str() != APPROVAL);
+            let label = workspace_labels
+                .clone()
                 .find(|label| {
                     app.get_webview_window(label)
-                        .is_some_and(|w| w.is_focused().unwrap_or(false))
+                        .is_some_and(|window| window.is_focused().unwrap_or(false))
                 })
-                .cloned()
-                .or_else(|| sessions.keys().next().cloned());
-            label.map(|label| {
-                let s = sessions.get_mut(&label).unwrap();
-                s.reveal = true;
-                (label, s.ready)
-            })
-        };
-        if let Some((label, true)) = target {
-            if let Err(error) = reveal(app, &label) {
-                eprintln!("Could not reopen the repository window: {error}");
+                .or_else(|| workspace_labels.next())
+                .cloned();
+            if let Some(label) = label {
+                let session = sessions.get_mut(&label).ok_or("Workspace closed")?;
+                session.reveal = true;
+                if !session.ready {
+                    session.check_updates |= check_updates;
+                }
+                Some((label, session.ready))
+            } else {
+                let mut session = Session::new(None, false, true);
+                session.check_updates = check_updates;
+                sessions.insert("main".into(), session);
+                None
             }
-        } else if target.is_none() {
-            let _ = self.create(app, None);
+        };
+        if let Some((label, ready)) = target {
+            if ready {
+                reveal(app, &label)?;
+                if check_updates {
+                    use tauri::Emitter;
+                    app.emit_to(label.as_str(), "check-for-app-updates", ())
+                        .map_err(|error| error.to_string())?;
+                }
+            }
+        } else if let Err(error) = build(app, "main") {
+            self.remove("main");
+            return Err(error);
         }
+        Ok(())
     }
 }
 pub fn reveal(app: &tauri::AppHandle, label: &str) -> Result<(), String> {
@@ -164,7 +247,8 @@ pub fn reveal(app: &tauri::AppHandle, label: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     if let Some(main_thread) = objc2::MainThreadMarker::new() {
         #[allow(deprecated)]
-        objc2_app_kit::NSApplication::sharedApplication(main_thread).activateIgnoringOtherApps(true);
+        objc2_app_kit::NSApplication::sharedApplication(main_thread)
+            .activateIgnoringOtherApps(true);
     }
     window.set_focus().map_err(|error| error.to_string())
 }
@@ -181,6 +265,16 @@ fn build(app: &tauri::AppHandle, label: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_launch_defers_the_workspace_until_requested() {
+        let background = Windows::new(false);
+        assert!(background.context("main").is_err());
+        assert!(background.sessions.lock().unwrap().is_empty());
+        let foreground = Windows::new(true);
+        assert_eq!(foreground.ready("main").unwrap(), (true, false));
+    }
+
     #[test]
     fn opening_one_repository_does_not_change_another_window() {
         let dir = tempfile::tempdir().unwrap();

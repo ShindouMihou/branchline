@@ -2,9 +2,11 @@
 pub mod mcp;
 mod wait;
 mod review_signals;
+mod review_preview;
 mod preview_changes;
 mod output;
 mod archive;
+pub mod alert;
 mod explanation;
 pub use explanation::Explanation;
 mod auto_approval;
@@ -105,6 +107,26 @@ fn access(root: &str, content: bool) -> Result<RepositoryAccess, String> {
         identity,
         content,
     })
+}
+fn resolve_repository(client: &Client, args: &Value) -> Result<RepositoryAccess, String> {
+    if let Some(path) = args["repositoryPath"].as_str() {
+        access(path, client.read_source)
+    } else if let Some(id) = args["repositoryId"].as_str() {
+        let old = client
+            .repositories
+            .iter()
+            .find(|r| r.id == id)
+            .ok_or("Unknown repositoryId; pass an absolute repositoryPath instead.")?;
+        let current = access(&old.root, client.read_source)?;
+        Ok(RepositoryAccess {
+            id: old.id.clone(),
+            ..current
+        })
+    } else if client.repositories.len() == 1 {
+        access(&client.repositories[0].root, client.read_source)
+    } else {
+        return Err("Pass repositoryPath (an absolute local Git repository path), or choose a known repositoryId from branchline_repositories.".into());
+    }
 }
 fn migrate(journal: &mut Journal) -> Result<(), String> {
     if journal.schema_version == 1 {
@@ -242,13 +264,17 @@ pub struct Credential {
     pub client_id: String,
     pub token: String,
 }
+pub type ReviewNotifier = Arc<dyn Fn(&str, bool, bool) + Send + Sync>;
+
 pub struct Broker {
     dir: PathBuf,
     journal: Journal,
     _lock: File,
     pub operation_gate: Arc<Mutex<()>>,
-    notifier: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+    notifier: Option<ReviewNotifier>,
+    pub alert_changed: Option<Arc<dyn Fn(&str) + Send + Sync>>,
     focus_plan: Option<String>,
+    preview_worker_running: bool,
     output: Arc<Mutex<output::OutputStore>>,
     auto_approval: auto_approval::Store,
     auto_candidates: std::collections::HashSet<String>,
@@ -261,6 +287,8 @@ pub enum Native {
     AutoApprovalGrant { request: auto_approval::GrantRequest },
     AutoApprovalPause,
     AutoApprovalRemove { id: String },
+    ReviewStatus { plan_id: Option<String> },
+    ToolbarStatus,
     Status {
         plan_id: Option<String>,
     },
@@ -361,6 +389,10 @@ struct CommandProposal {
 }
 fn recover(journal: &mut Journal) {
     for plan in &mut journal.plans {
+        if plan.status == "pending_review" && plan.preview.is_none() {
+            plan.status = "blocked".into();
+            plan.issue = Some("Branchline restarted before the Git preview finished. Request a new review.".into());
+        }
         if ["running", "approved"].contains(&plan.status.as_str()) {
             plan.status = "needs_review".into();
             plan.issue=Some("Branchline restarted. Check the recorded commands and repository before submitting a new plan; an interrupted action may have completed.".into());
@@ -396,7 +428,12 @@ impl Broker {
         self.journal.plans.iter().any(|plan| matches!(plan.status.as_str(), "approved" | "running"))
     }
 
+    #[cfg(test)]
     pub fn start(dir: PathBuf) -> Result<Shared, String> {
+        Self::start_with_notifier(dir, None)
+    }
+
+    pub fn start_with_notifier(dir: PathBuf, notifier: Option<ReviewNotifier>) -> Result<Shared, String> {
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
         let lock = OpenOptions::new()
@@ -437,8 +474,10 @@ impl Broker {
             journal,
             _lock: lock,
             operation_gate: Arc::new(Mutex::new(())),
-            notifier: None,
+            notifier,
+            alert_changed: None,
             focus_plan: None,
+            preview_worker_running: false,
             output: Arc::new(Mutex::new(output::OutputStore::default())),
             auto_approval: auto_approval::Store::default(),
             auto_candidates: Default::default(),
@@ -517,11 +556,14 @@ impl Broker {
         v
     }
     fn native_status(&self, selected: Option<&str>) -> Value {
-        let clients=self.journal.clients.iter().map(|c|json!({"id":c.id,"name":c.name,"repositories":c.repositories,"readSource":c.read_source,"provider":c.provider,"active":c.active,"createdAt":c.created_at})).collect::<Vec<_>>();
+        self.status_view(selected, false)
+    }
+    fn status_view(&self, selected: Option<&str>, review_only: bool) -> Value {
+        let clients=self.journal.clients.iter().filter(|_| !review_only).map(|c|json!({"id":c.id,"name":c.name,"repositories":c.repositories,"readSource":c.read_source,"provider":c.provider,"active":c.active,"createdAt":c.created_at})).collect::<Vec<_>>();
         let command_outputs = self.output.lock().ok().and_then(|store| selected.map(|id| serde_json::to_value(store.snapshots(id)).unwrap_or(json!([])))).unwrap_or(json!([]));
-        let archived = archive::archived_ids(&self.journal.plans);
-        let plans = self.journal.plans.iter().rev().map(|p| {
-            let mut value = if selected == Some(p.id.as_str()) { Self::redacted(p, false) } else {
+        let archived = if review_only { Default::default() } else { archive::archived_ids(&self.journal.plans) };
+        let plans = self.journal.plans.iter().rev().filter(|p| !review_only || p.status == "pending_review" || selected == Some(p.id.as_str())).map(|p| {
+            let mut value = if !review_only && selected == Some(p.id.as_str()) { Self::redacted(p, false) } else {
                 json!({"id":p.id,"clientName":p.client_name,"clientProvider":p.client_provider,
                     "repository":p.repository,"status":p.status,"createdAt":p.created_at,
                     "explanation":{"summary":p.explanation.summary},
@@ -533,7 +575,8 @@ impl Broker {
         }).collect::<Vec<_>>();
         json!({"autoApproval":self.auto_approval.status(),"commandOutputs":command_outputs,"schemaVersion":SCHEMA,"enabled":self.journal.enabled,"autoOpen":self.journal.auto_open,"notifications":self.journal.notifications,"focusPlanId":self.focus_plan,"clients":clients,"plans":plans,"selectedPlan":selected.and_then(|id|self.journal.plans.iter().find(|p|p.id==id)),"pending":self.journal.plans.iter().filter(|p|p.status=="pending_review").count()})
     }
-    pub fn set_notifier(&mut self, notify: Arc<dyn Fn(&str) + Send + Sync>) {
+    #[cfg(test)]
+    pub fn set_notifier(&mut self, notify: ReviewNotifier) {
         self.notifier = Some(notify)
     }
     fn configuration(&self, id: &str) -> Result<Value, String> {
@@ -568,6 +611,11 @@ impl Broker {
             }
             Native::AutoApprovalPause => { b.auto_approval.clear(); return Ok(b.native_status(None)); }
             Native::AutoApprovalRemove { id } => { b.auto_approval.revoke(&id); return Ok(b.native_status(None)); }
+            Native::ToolbarStatus => return Ok(json!({
+                "pending": b.journal.plans.iter().filter(|p| p.status == "pending_review").count(),
+                "autoApproval": b.auto_approval.status(),
+            })),
+            Native::ReviewStatus { plan_id } => return Ok(b.status_view(plan_id.as_deref(), true)),
             Native::Status { plan_id } => return Ok(b.native_status(plan_id.as_deref())),
             Native::ClearActivity { confirmed } => {
                 if !confirmed {
@@ -895,7 +943,19 @@ impl Broker {
                         "Acknowledge each publishing red flag before approving this push.".into(),
                     );
                 }
-                let current = match git::ai::preview(Path::new(&p.repository), &p.steps) {
+                drop(b);
+                let checked = git::ai::preview(Path::new(&p.repository), &p.steps);
+                b = shared.lock().map_err(|_| "Connector unavailable")?;
+                if !b.journal.enabled
+                    || !b.journal.clients.iter().any(|client| client.active && client.id == p.client_id)
+                    || !b.journal.plans.iter().any(|live| live.id == p.id && live.status == "pending_review" && live.digest == digest)
+                {
+                    return Err("The request changed while checking Git details. No action was approved.".into());
+                }
+                if policy.as_ref().is_some_and(|grant| !b.auto_approval.active(grant, &p)) {
+                    return Err("Automatic approval changed during review. Review this request manually.".into());
+                }
+                let current = match checked {
                     Ok(preview) => preview,
                     Err(reason) => {
                         let p = b.plan_mut(&plan_id)?;
@@ -962,6 +1022,9 @@ impl Broker {
         name: &str,
         args: Value,
     ) -> Result<Value, String> {
+        self.tool_with_preview(credential, name, args, false, None)
+    }
+    fn tool_with_preview(&mut self, credential: &Credential, name: &str, args: Value, deferred: bool, resolved: Option<RepositoryAccess>) -> Result<Value, String> {
         if name == "branchline_propose_command" {
             let proposal: CommandProposal = serde_json::from_value(args)
                 .map_err(|e| format!("Provide the exact command, repository, explanation, and idempotency key: {e}"))?;
@@ -969,7 +1032,7 @@ impl Broker {
                 return Err("Provide a nonempty command up to 128 KiB.".into());
             }
             proposal.explanation.validate_command(&proposal.command)?;
-            return self.tool(credential, "branchline_propose_plan", json!({
+            return self.tool_with_preview(credential, "branchline_propose_plan", json!({
                 "schemaVersion": proposal.schema_version,
                 "repositoryPath": proposal.repository_path,
                 "repositoryId": proposal.repository_id,
@@ -977,27 +1040,13 @@ impl Broker {
                 "explanation": proposal.explanation,
                 "reportedAi": proposal.reported_ai,
                 "steps": [{"kind":"command.execute","program":"shell","argv":["-c",proposal.command],"stdin":proposal.stdin,"timeoutSeconds":proposal.timeout_seconds}]
-            }));
+            }), deferred, resolved);
         }
         let mut client = self.client(credential)?;
         if ["branchline_inspect", "branchline_propose_plan"].contains(&name) {
-            let grant = if let Some(path) = args["repositoryPath"].as_str() {
-                access(path, client.read_source)?
-            } else if let Some(id) = args["repositoryId"].as_str() {
-                let old = client
-                    .repositories
-                    .iter()
-                    .find(|r| r.id == id)
-                    .ok_or("Unknown repositoryId; pass an absolute repositoryPath instead.")?;
-                let current = access(&old.root, client.read_source)?;
-                RepositoryAccess {
-                    id: old.id.clone(),
-                    ..current
-                }
-            } else if client.repositories.len() == 1 {
-                access(&client.repositories[0].root, client.read_source)?
-            } else {
-                return Err("Pass repositoryPath (an absolute local Git repository path), or choose a known repositoryId from branchline_repositories.".into());
+            let grant = match resolved {
+                Some(grant) => grant,
+                None => resolve_repository(&client, &args)?,
             };
             client.root = grant.root.clone();
             client.identity = grant.identity.clone();
@@ -1174,6 +1223,7 @@ impl Broker {
                     .map(serde_json::from_value)
                     .collect::<Result<Vec<Step>, _>>();
                 let (steps,preview,issue)=match parsed{
+                    Ok(steps) if deferred => (steps,None,None),
                     Ok(steps)=>match git::ai::preview(Path::new(&client.root),&steps){Ok(p)=>(steps,Some(p),None),Err(e)=>(steps,None,Some(e))},
                     Err(_)=>(Vec::new(),None,Some("This plan contains an operation the connector cannot preview yet. Ask for a supported typed plan, or perform the unsupported step in Branchline or Git. An AI explanation cannot replace a verifiable preview.".into()))
                 };
@@ -1267,19 +1317,25 @@ impl Broker {
                 let content = client.read_source;
                 let candidate = p.clone();
                 let result = Self::redacted(p, content);
-                if notify && self.auto_approval.matching(&candidate).is_some() {
+                if notify && candidate.preview.is_none() && candidate.status == "pending_review" && self.auto_approval.may_match(&candidate) {
+                    self.auto_candidates.insert(id.to_string());
+                    notify = false;
+                } else if notify && self.auto_approval.matching(&candidate).is_some() {
                     self.auto_candidates.insert(id.to_string());
                     notify = false;
                 }
                 if name != "branchline_get_plan" {
                     self.save()?;
                 }
+                if name == "branchline_cancel_plan" {
+                    if let Some(changed) = &self.alert_changed { changed(id); }
+                }
                 if notify && self.journal.auto_open {
                     self.focus_plan = Some(id.to_string());
                 }
                 if review_signals::should_dispatch(notify, self.journal.auto_open, self.journal.notifications) {
                     if let Some(notify) = &self.notifier {
-                        notify(id)
+                        notify(id, self.journal.auto_open, self.journal.notifications)
                     }
                 }
                 Ok(result)
@@ -1308,7 +1364,7 @@ fn execute(shared: &Shared, id: &str) -> Result<(), String> {
             p.event("auto_approval_stopped", "The automatic approval rule is no longer active. No commands started.");
             b.focus_plan = b.journal.auto_open.then(|| id.to_string());
             b.save()?;
-            if let Some(notify) = &b.notifier { notify(id); }
+            if let Some(notify) = &b.notifier { notify(id, b.journal.auto_open, b.journal.notifications); }
             return Ok(());
         }
         let p = b.plan_mut(id)?;
@@ -1484,12 +1540,22 @@ fn serve(mut stream: UnixStream, shared: Shared) -> Result<(), String> {
         if name == "branchline_wait_for_result" {
             return wait::run(&shared, &credential, v["arguments"].clone());
         }
+        let deferred = name == "branchline_propose_command" && v["backgroundPreview"] == true;
+        let resolved = if deferred {
+            let client = shared.lock().map_err(|_| "Connector unavailable")?.client(&credential)?;
+            Some(resolve_repository(&client, &v["arguments"])?)
+        } else {
+            None
+        };
         let mut b = shared.lock().map_err(|_| "Connector unavailable")?;
-        let result = b.tool(&credential, name, v["arguments"].clone())?;
+        let result = b.tool_with_preview(&credential, name, v["arguments"].clone(), deferred, resolved)?;
         drop(b);
         if name == "branchline_request_review" {
             if let Some(id) = v["arguments"]["planId"].as_str() {
-                auto_approval::dispatch(&shared, id);
+                review_preview::schedule(&shared);
+                if result["preview"].is_object() {
+                    auto_approval::dispatch(&shared, id);
+                }
                 return shared.lock().map_err(|_| "Connector unavailable")?.tool(&credential, "branchline_get_plan", json!({"planId":id}));
             }
         }

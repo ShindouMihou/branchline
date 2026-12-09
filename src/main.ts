@@ -2,7 +2,7 @@ import {bindSplitDiffScroll} from './diff-scroll';
 import logoUrl from '../assets/branchline-mark.svg';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
-import { createIcons, Bell, FolderOpen, GitBranch, RefreshCw, GitCommitHorizontal, History, Files, Plus, Minus, Check, ChevronRight, Columns2, AlignLeft, Search, ArrowDown, ArrowUp, X, Circle, FileCode2, Settings2, CircleHelp, GitMerge, Pencil, Cherry, Undo2, Copy, ShieldCheck, Plug, Sparkles, Clock3, ChevronDown, ChevronUp, ChevronLeft, Terminal, ArrowRight, CircleDot, Info, FolderPlus, ArrowUpRight, Flag, GitPullRequest, Trash2, BookOpen, Tag, Archive, ArchiveRestore, FileText } from 'lucide';
+import {renderIcons} from './render-icons';
 import { parseDiff } from './diff';
 import {renderDiffHunks} from './diff-renderer';
 import {applySourceTokens} from './source-tokens';
@@ -59,9 +59,8 @@ const historyCache=new Map<string,{files:string[];path:string;diff:Diff|null}>()
 const skillSetup=createSkillSetup(()=>render());
 let appUpdateError='';
 const appUpdates=createAppUpdates(()=>render(),()=>{dialog=null;},(text,failed)=>{if(failed){error=text;appUpdateError=text;}else{if(error===appUpdateError)error='';appUpdateError='';notification=text;recoveryRef='';}render();});
-const ai=createAiWorkspace({render:()=>render(),root:()=>repo?.root??null,canPrompt:()=>!dialog&&!busy&&!historyPending&&!skillSetup.isOpen()&&!appUpdates.isOpen()&&!stashes.isOpen()&&!stashes.isBusy(),openSkills:()=>void skillSetup.show()});
+const ai=createAiWorkspace({render:()=>render(),root:()=>repo?.root??null,openSkills:()=>void skillSetup.show()});
 const stashes=createStashes({setBusy:value=>{busy=value;},root:()=>repo?.root??null,files:()=>repo?.files??[],render:()=>render(),api:request=>api(request),changed:async result=>{repo=await api<Repo>({op:'status'});historyLoaded=false;void prefetchBranches(true);if(tab==='changes'){if(result.ok){notification=result.message;recoveryRef=result.recoveryRef??'';}else error=result.message;await reconcileSelection();}},openChanges:()=>void action(async()=>{tab='changes';await refresh();})});
-const icons = { Bell, FolderOpen, GitBranch, RefreshCw, GitCommitHorizontal, History, Files, Plus, Minus, Check, ChevronRight, Columns2, AlignLeft, Search, ArrowDown, ArrowUp, X, Circle, FileCode2, Settings2, CircleHelp, GitMerge, Pencil, Cherry, Undo2, Copy, ShieldCheck, Plug, Sparkles, Clock3, ChevronDown, ChevronUp, ChevronLeft, Terminal, ArrowRight, CircleDot, Info, FolderPlus, ArrowUpRight, Flag, GitPullRequest, Trash2, BookOpen, Tag, Archive, ArchiveRestore, FileText };
 const icon = (name: string) => `<i data-lucide="${name}" aria-hidden="true"></i>`;
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 const api = <T>(request: object) => invoke<T>('request', { request });
@@ -95,7 +94,7 @@ function render() {
     ${dialog ? renderDialog() : ''}${stashes.renderDialog()}${ai.render()}${skillSetup.render()}${appUpdates.render()}
     <footer class="statusbar"><span>${icon('git-branch')} ${esc(repo?.branch ?? 'No repository')}</span><span>${busy ? 'Git operation in progress…' : loadingDiff ? 'Loading diff…' : repo ? changedLines(repo) : 'Ready'}</span><span class="status-right">${repo ? esc(repo.root) : 'Local repositories · Git staging workflow'}</span></footer>
   </div>`;
-  createIcons({ icons, attrs: { width: 16, height: 16, 'stroke-width': 1.6 } });
+  renderIcons();
   bind(); bindOperations();stashes.bind();ai.bind();skillSetup.bind();appUpdates.bind();bindPanelResizers(app,layout,saveLayout);
   restoreAiViewport(app,aiViewport);
   for(const [name,top,left] of stashOffsets){const el=app.querySelector<HTMLElement>(`[data-stash-scroll="${name}"]`);if(el){el.scrollTop=top;el.scrollLeft=left;}}

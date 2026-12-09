@@ -125,7 +125,7 @@ pub fn run(path: &Path) -> Result<(), String> {
                                 let params = &v["params"];
                                 let name = params["name"].as_str().unwrap_or("");
                                 let args = params.get("arguments").cloned().unwrap_or(json!({}));
-                                let result = forward(&credential, name, args);
+                                let result = forward_request(&credential, name, args, true);
                                 match result {
                                     Ok(value) => rpc(
                                         id,
@@ -156,7 +156,11 @@ pub fn run(path: &Path) -> Result<(), String> {
     }
     Ok(())
 }
+#[cfg(test)]
 pub(super) fn forward(credential: &Credential, name: &str, args: Value) -> Result<Value, String> {
+    forward_request(credential, name, args, false)
+}
+fn forward_request(credential: &Credential, name: &str, args: Value, background_preview: bool) -> Result<Value, String> {
     let mut stream = connect_or_open(credential)?;
     stream
         .set_read_timeout(Some(std::time::Duration::from_secs(65)))
@@ -166,7 +170,7 @@ pub(super) fn forward(credential: &Credential, name: &str, args: Value) -> Resul
         .map_err(|e| e.to_string())?;
     serde_json::to_writer(
         &mut stream,
-        &json!({"credential":credential,"name":name,"arguments":args}),
+        &json!({"credential":credential,"name":name,"arguments":args,"backgroundPreview":background_preview}),
     )
     .map_err(|e| e.to_string())?;
     stream.write_all(b"\n").map_err(|e| e.to_string())?;
@@ -209,6 +213,42 @@ fn connect_or_open(credential: &Credential) -> Result<UnixStream, String> {
     {
         return Err("Automatic opening is disabled or this connection was revoked. Open Branchline manually.".into());
     }
+    connect_during_launch(Path::new(&credential.socket), open_background_app)
+}
+
+fn connect_during_launch(socket: &Path, launch: impl FnOnce() -> Result<(), String>) -> Result<UnixStream, String> {
+    let lock = OpenOptions::new().create(true).write(true).mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(socket.with_file_name("launch.lock")).map_err(|error| error.to_string())?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    let mut launch = Some(launch);
+    loop {
+        if let Ok(stream) = UnixStream::connect(socket) {
+            return Ok(stream);
+        }
+        if launch.is_some() {
+            if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+                if let Ok(stream) = UnixStream::connect(socket) {
+                    return Ok(stream);
+                }
+                if let Some(open) = launch.take() {
+                    open()?;
+                }
+            } else {
+                let error = std::io::Error::last_os_error();
+                if !matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) {
+                    return Err(error.to_string());
+                }
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err("Branchline did not become available. Open it manually.".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+fn open_background_app() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let bundle = exe
         .ancestors()
@@ -227,11 +267,33 @@ fn connect_or_open(credential: &Credential) -> Result<UnixStream, String> {
     if !status.success() {
         return Err("Branchline could not be opened".into());
     }
-    for _ in 0..80 {
-        if let Ok(stream) = UnixStream::connect(&credential.socket) {
-            return Ok(stream);
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+    Ok(())
+}
+
+#[cfg(test)]
+mod launch_tests {
+    use super::*;
+    #[test]
+    fn concurrent_clients_share_one_background_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("b.sock");
+        let launches = std::sync::atomic::AtomicUsize::new(0);
+        let listener = Mutex::new(None);
+        let barrier = std::sync::Barrier::new(20);
+        std::thread::scope(|scope| {
+            for _ in 0..20 {
+                scope.spawn(|| {
+                    barrier.wait();
+                    connect_during_launch(&path, || {
+                        launches.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                        let socket = UnixListener::bind(&path).map_err(|error| error.to_string())?;
+                        *listener.lock().unwrap() = Some(socket);
+                        Ok(())
+                    }).unwrap();
+                });
+            }
+        });
+        assert_eq!(launches.into_inner(), 1);
     }
-    Err("Branchline did not become available. Open it manually.".into())
 }

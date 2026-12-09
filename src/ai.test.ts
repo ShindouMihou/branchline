@@ -10,11 +10,12 @@ vi.mock('@tauri-apps/api/event',()=>({listen:vi.fn(async()=>()=>{})}));
 it('separates AI claims from verified effects and approves only complete requests',async()=>{
   const p={id:'plan',digest:'bound-digest',clientName:'Paired host',reportedAi:'Self-reported model',repository:'/repo',status:'pending_review',createdAt:1,issue:null,explanation:{summary:'Save the change',reason:'<img src=x onerror=alert(1)>',impact:'Publish the reviewed commit.',uncertainties:['The remote may have changed.']},requestedSteps:[{kind:'commit.create',message:'Reviewed message'},{kind:'remote.push',remote:'origin',branch:'main'}],preview:{branch:'refs/heads/main',files:['file.txt'],patch:'@@ -1 +1 @@\n-before\n+after',warnings:['Publishing sends changes to the remote.'],risks:[] as {code:string;title:string;detail:string}[],push:{remote:'origin',branch:'main',destination:'/remote.git',expectedOid:'a'.repeat(40),commits:[]}},approval:null,execution:[],events:[]};
   const state={enabled:true,pending:1,clients:[{id:'client',name:'Paired host',active:true,repositories:[]}],plans:[p],selectedPlan:null as unknown};
-  invoke.mockImplementation(async(_cmd,{request})=>{if(_cmd==='skill_setup')return request.op==='status'?{content:'Guide <safe>',instructions:[{id:'codex',name:'Codex',skillTargetId:'agents',path:'/home/.codex/AGENTS.md',status:'available',detail:'Add a reminder',content:'<!-- branchline:integration:start -->\nReminder\n<!-- branchline:integration:end -->',removable:false}],targets:[{id:'agents',name:'Codex & Cursor',path:'/home/.agents/skills/branchline-git-approval/SKILL.md',status:'available',detail:'All projects'}]}:{results:[{ok:true}]};if(request.op==='status')return {...state,selectedPlan:request.plan_id?p:null};if(request.op==='register'||request.op==='configuration')return {configuration:{mcpServers:{branchline:{command:'/Applications/Branchline.app/Contents/MacOS/branchline',args:['--mcp','--credential-file','/private/client.json']}}}};return {accepted:true}});
+  invoke.mockImplementation(async(_cmd,{request})=>{if(_cmd==='skill_setup')return request.op==='status'?{content:'Guide <safe>',instructions:[{id:'codex',name:'Codex',skillTargetId:'agents',path:'/home/.codex/AGENTS.md',status:'available',detail:'Add a reminder',content:'<!-- branchline:integration:start -->\nReminder\n<!-- branchline:integration:end -->',removable:false}],targets:[{id:'agents',name:'Codex & Cursor',path:'/home/.agents/skills/branchline-git-approval/SKILL.md',status:'available',detail:'All projects'}]}:{results:[{ok:true}]};if(request.op==='toolbar_status')return {pending:1};if(request.op==='status')return {...state,selectedPlan:request.plan_id?p:null};if(request.op==='register'||request.op==='configuration')return {configuration:{mcpServers:{branchline:{command:'/Applications/Branchline.app/Contents/MacOS/branchline',args:['--mcp','--credential-file','/private/client.json']}}}};return {accepted:true}});
   let ui:ReturnType<typeof createAiWorkspace>;const paint=()=>{document.body.innerHTML=ui.toolbar()+ui.render();ui.bind()};
   ui=createAiWorkspace({render:paint,root:()=>'/repo'});paint();ui.start();
   await vi.waitFor(()=>expect(document.getElementById('ai-requests')?.textContent).toContain('1'));
   document.getElementById('ai-requests')!.click();
+  await vi.waitFor(()=>expect(document.querySelector('[data-ai-plan]')).not.toBeNull());
   (document.querySelector('[data-ai-plan]') as HTMLButtonElement).click();
   await vi.waitFor(()=>expect(document.getElementById('ai-approve')).not.toBeNull());
   expect(document.querySelector('.ai-modal')?.classList.contains('ai-settings-modal')).toBe(false);
@@ -134,7 +135,7 @@ it('formats Git argument boundaries without making display strings executable',(
 });
 it('reviews arbitrary command sequences without claiming verified effects',async()=>{
   const p:Parameters<typeof activityForAi>[0]={id:'commands',digest:'exact-command-digest',clientName:'Connected AI',reportedAi:null,repository:'/repo',status:'pending_review',createdAt:1,issue:null,explanation:{summary:'Prepare a release',reason:'Publish the selected changes',impact:'Runs the exact commands below',uncertainties:['Commands may invoke configured helpers']},requestedSteps:[{kind:'command.execute',program:'git',argv:['add','--','<unsafe>.txt'],stdin:null},{kind:'command.execute',program:'gh',argv:['api','repos/owner/repo/issues','--input','-'],stdin:'<script>untrusted</script>',timeoutSeconds:30}],preview:{branch:'refs/heads/main',files:[],patch:'',warnings:['Command effects are not independently verified.'],risks:[{code:'unverified_commands',title:'Review exact commands',detail:'These commands may have effects outside the repository.'}],push:null},approval:null,execution:[],events:[]};
-  invoke.mockImplementation(async(_command,{request})=>request.op==='status'?{enabled:true,pending:1,clients:[],plans:[p],selectedPlan:request.plan_id?p:null}:{accepted:true});
+  invoke.mockImplementation(async(_command,{request})=>request.op==='toolbar_status'?{pending:1}:request.op==='status'?{enabled:true,pending:1,clients:[],plans:[p],selectedPlan:request.plan_id?p:null}:{accepted:true});
   let ui:ReturnType<typeof createAiWorkspace>;const paint=()=>{document.body.innerHTML=ui.toolbar()+ui.render();ui.bind()};
   ui=createAiWorkspace({render:paint,root:()=>'/repo'});paint();ui.start();
   await vi.waitFor(()=>expect(document.getElementById('ai-requests')?.textContent).toContain('1'));
@@ -175,7 +176,7 @@ it('reviews arbitrary command sequences without claiming verified effects',async
 });
 it('offers whole-request approval, denial, and an optional denial reason',async()=>{
   const p:Parameters<typeof activityForAi>[0]={id:'denial',digest:'digest',clientName:'AI',reportedAi:null,repository:'/repo',status:'pending_review',createdAt:1,issue:null,explanation:{summary:'Inspect repository',reason:'Check status',impact:'Read local status',uncertainties:[]},requestedSteps:[{kind:'command.execute',program:'git',argv:['status']}],preview:{branch:'refs/heads/main',files:[],patch:'',warnings:[],risks:[],push:null},approval:null,execution:[],events:[]};
-  invoke.mockImplementation(async(_command,{request})=>request.op==='status'?{enabled:true,pending:1,clients:[],plans:[p],selectedPlan:request.plan_id?p:null}:{accepted:true});
+  invoke.mockImplementation(async(_command,{request})=>request.op==='toolbar_status'?{pending:1}:request.op==='status'?{enabled:true,pending:1,clients:[],plans:[p],selectedPlan:request.plan_id?p:null}:{accepted:true});
   let ui:ReturnType<typeof createAiWorkspace>;const paint=()=>{document.body.innerHTML=ui.toolbar()+ui.render();ui.bind()};
   ui=createAiWorkspace({render:paint,root:()=>'/repo'});paint();ui.start();
   await vi.waitFor(()=>expect(document.getElementById('ai-requests')?.textContent).toContain('1'));
@@ -203,7 +204,7 @@ it('offers whole-request approval, denial, and an optional denial reason',async(
 it('shows an exact shell chain verbatim as one approval request',async()=>{
   const script='git commit -m "Welcome <new>\u202e" && git push && git checkout next';
   const p:Parameters<typeof activityForAi>[0]={id:'chain',digest:'chain-digest',clientName:'AI',reportedAi:null,repository:'/repo',status:'pending_review',createdAt:1,issue:null,explanation:{summary:'Publish and switch branch',reason:'Continue on the next task',impact:'Commits, pushes, and changes the active branch',uncertainties:['Shell and Git helpers may run additional code']},requestedSteps:[{kind:'command.execute',program:'shell',argv:['-c',script]}],preview:{commandDetails:[{commandIndex:0,kind:'commit.create',title:'Commit changes',message:'Welcome <new>',files:['welcome.txt'],warnings:[],evidence:'Read from command'},{commandIndex:0,kind:'branch.switch',title:'Switch branch',sourceBranch:'main',targetBranch:'next',warnings:[],evidence:'Read from command'}],branch:'refs/heads/main',files:[],patch:'',warnings:['Shell commands execute using your account.'],risks:[{code:'unverified_commands',title:'Shell execution',detail:'Commands may access files outside this repository.'}],push:null},approval:null,execution:[],events:[]};
-  invoke.mockImplementation(async(_command,{request})=>request.op==='status'?{enabled:true,pending:1,clients:[],plans:[p],selectedPlan:request.plan_id?p:null}:{accepted:true});
+  invoke.mockImplementation(async(_command,{request})=>request.op==='toolbar_status'?{pending:1}:request.op==='status'?{enabled:true,pending:1,clients:[],plans:[p],selectedPlan:request.plan_id?p:null}:{accepted:true});
   let ui:ReturnType<typeof createAiWorkspace>;const paint=()=>{document.body.innerHTML=ui.toolbar()+ui.render();ui.bind()};
   ui=createAiWorkspace({render:paint,root:()=>'/repo'});paint();ui.start();
   await vi.waitFor(()=>expect(document.getElementById('ai-requests')?.textContent).toContain('1'));
@@ -229,15 +230,12 @@ it('shows an exact shell chain verbatim as one approval request',async()=>{
   window.dispatchEvent(new Event('pagehide'));
 });
 
-it('reopens a dismissed review when the native window explicitly routes the same request again',async()=>{
- const p={id:'focus-again',digest:'digest',clientName:'AI',reportedAi:null,repository:'/repo',status:'pending_review',createdAt:1,issue:null,explanation:{summary:'Review status',reason:'Inspect repository',impact:'Read status',uncertainties:[]},requestedSteps:[{kind:'command.execute',program:'shell',argv:['-c','git status --short']}],preview:{branch:'main',files:[],patch:'',warnings:[],risks:[],push:null},approval:null,execution:[],events:[]};
- invoke.mockImplementation(async(_command,{request})=>({enabled:true,pending:1,focusPlanId:p.id,clients:[],plans:[p],selectedPlan:request.plan_id?p:null}));
- let ui:ReturnType<typeof createAiWorkspace>;const paint=()=>{document.body.innerHTML=ui.toolbar()+ui.render();ui.bind()};
- ui=createAiWorkspace({render:paint,root:()=>'/repo'});paint();ui.start();
- await vi.waitFor(()=>expect(document.getElementById('ai-close')).not.toBeNull());
- document.getElementById('ai-close')!.click();expect(document.querySelector('.ai-modal')).toBeNull();
- const {listen}=await import('@tauri-apps/api/event');const listener=[...vi.mocked(listen).mock.calls].reverse().find(call=>call[0]==='ai-review-requested')?.[1];
- expect(listener).toBeDefined();listener!({event:'ai-review-requested',id:1,payload:p.id});
- await vi.waitFor(()=>expect(document.querySelector('.ai-request-heading')?.textContent).toContain('Review status'));
+it('keeps a background workspace closed and only requests toolbar counts',async()=>{
+ invoke.mockImplementation(async()=>({pending:2,autoApproval:[]}));
+ const paint=()=>{document.body.innerHTML=ui.toolbar()+ui.render();ui.bind()};
+ const ui=createAiWorkspace({render:paint,root:()=>'/repo'});paint();ui.start();
+ await vi.waitFor(()=>expect(document.getElementById('ai-requests')?.textContent).toContain('2'));
+ expect(invoke).toHaveBeenLastCalledWith('ai_request',{request:{op:'toolbar_status'}});
+ expect(document.querySelector('.ai-modal')).toBeNull();
  window.dispatchEvent(new Event('pagehide'));
 });
